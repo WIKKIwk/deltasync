@@ -1,6 +1,8 @@
 //! Opt-in PostgreSQL source. Pass a trusted, ordered SELECT and bind values
 //! separately. Each row must expose an id (string or integer).
+mod live;
 use crate::InvalidRow;
+pub use live::{PgFeed, Status};
 use serde_json::Value;
 use sqlx::{Arguments, Encode, Executor, Postgres, Type, postgres::PgArguments};
 
@@ -10,6 +12,10 @@ pub enum Error {
     Channel,
     #[error("an ordered SELECT is required")]
     EmptyQuery,
+    #[error("PostgreSQL listener disconnected")]
+    Disconnected,
+    #[error("PostgreSQL snapshot timed out")]
+    Timeout,
     #[error(transparent)]
     Sql(#[from] sqlx::Error),
     #[error(transparent)]

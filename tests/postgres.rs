@@ -65,3 +65,126 @@ async fn scoped_read_and_transactional_notifications() {
     assert_eq!(event.channel(), channel);
     assert!(event.payload().is_empty());
 }
+
+use deltasync::postgres::Status;
+use serde_json::Value;
+use sqlx::postgres::PgPoolOptions;
+
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn committed_changes_drive_deltas_and_invalid_rows_recover_without_new_notify() {
+    let pool = database().await;
+    let table = format!("parcel_{}", rand::random::<u64>());
+    sqlx::query(&format!("CREATE TABLE {table}(id int, status text)"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(&format!(
+        "INSERT INTO {table} VALUES (1,'waiting'),(2,'waiting')"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let src = PgSource::new(&table, &format!("SELECT * FROM {table} ORDER BY id")).unwrap();
+    let view = src.start(&pool).await.unwrap();
+    let mut updates = view.subscribe();
+    let mut status = view.status();
+    let base = view.sync(None);
+    assert_eq!(
+        serde_json::from_str::<Value>(&base.text).unwrap()["rows"][0]["id"],
+        "1"
+    );
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(&format!("UPDATE {table} SET status='ready' WHERE id=1"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    src.notify(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    timeout(Duration::from_secs(5), updates.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let next = view.sync(Some(base.cursor));
+    assert_eq!(
+        serde_json::from_str::<Value>(&next.text).unwrap()["changes"],
+        json!([{"set":{"1":{"status":"ready"}}}])
+    );
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(&format!("INSERT INTO {table} VALUES (1,'duplicate')"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    src.notify(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    timeout(
+        Duration::from_secs(5),
+        status.wait_for(|s| matches!(s, Status::Recovering(_))),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(view.sync(None).cursor, next.cursor);
+    sqlx::query(&format!("DELETE FROM {table} WHERE status='duplicate'"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    timeout(
+        Duration::from_secs(5),
+        status.wait_for(|s| matches!(s, Status::Live)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!updates.has_changed().unwrap());
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), pool.close()).await.unwrap();
+    assert!(matches!(*status.borrow(), Status::Stopped));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn lost_single_connection_reloads_even_without_a_notification() {
+    let admin = database().await;
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*admin.connect_options()).clone())
+        .await
+        .unwrap();
+    let source = PgSource::new(
+        "pid_check",
+        "SELECT 'listener' AS id,pg_backend_pid() AS pid",
+    )
+    .unwrap();
+    let feed = timeout(Duration::from_secs(5), source.start(&pool))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut changed = feed.subscribe();
+    let pid = || {
+        serde_json::from_str::<Value>(&feed.sync(None).text).unwrap()["rows"][0]["pid"]
+            .as_i64()
+            .unwrap() as i32
+    };
+    let original = pid();
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT pg_terminate_backend($1)")
+            .bind(original)
+            .fetch_one(&admin)
+            .await
+            .unwrap()
+    );
+    timeout(Duration::from_secs(10), changed.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(pid(), original);
+    drop(feed);
+    timeout(Duration::from_secs(5), pool.acquire())
+        .await
+        .unwrap()
+        .unwrap();
+}
