@@ -6,9 +6,11 @@ use sqlx::PgPool;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
-    let source = PgSource::new(
+    let source = PgSource::keyed(
         "parcels_changed",
-        "SELECT id, status FROM public.parcels ORDER BY priority, id LIMIT 100",
+        "SELECT id, status, priority FROM public.parcels",
+        "priority",
+        Some(100),
     )?;
     if std::env::args().nth(1).as_deref() == Some("--install-trigger") {
         source.install_trigger(&pool, "public", "parcels").await?;
