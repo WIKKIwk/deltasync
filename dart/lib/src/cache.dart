@@ -50,6 +50,7 @@ class ViewCache {
   static const _slots = 128;
   static const _maxLines = 4096;
   String _slot(String key, int i) => _hash('journal-v1\n$key\n$i');
+  final _failedClears = <String>{};
   _Head? _head;
   _Save? _waiting;
 
@@ -60,6 +61,7 @@ class ViewCache {
 
   Future<DeltaView?> _load(String key) async {
     _head = null;
+    if (_failedClears.contains(key)) return null;
     final data = await store.read(key);
     if (data == null || data.length > maxBytes) return null;
     var bytes = utf8.encode(data).length;
@@ -210,8 +212,27 @@ class ViewCache {
 
   Future<void> _remove(String key) async {
     _head = null;
-    await store.remove(key);
-    if (store is! AppendSnapshotStore) await _dropSlots(key);
+    _failedClears.add(key);
+    await Future.wait([
+      _removeBase(key),
+      if (store is! AppendSnapshotStore) _dropSlots(key),
+    ]);
+    _failedClears.remove(key);
+  }
+
+  Future<void> _removeBase(String key) async {
+    try {
+      await store.remove(key);
+    } catch (_) {
+      // Some stores permit replacement but deny deletion. Invalidate the
+      // checkpoint if possible and still report the original removal error.
+      try {
+        await store.write(key, '');
+      } catch (_) {
+        // This instance refuses to restore the scope until a successful retry.
+      }
+      rethrow;
+    }
   }
 
   Future<T> _enqueue<T>(Future<T> Function() run) {

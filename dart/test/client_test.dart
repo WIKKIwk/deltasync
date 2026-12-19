@@ -6,9 +6,122 @@ import 'package:deltasync/deltasync_io.dart';
 import 'package:stream_channel/stream_channel.dart';
 import 'package:test/test.dart';
 
+class _ControlledFiles extends FileSnapshotStore {
+  _ControlledFiles(super.directory);
+  final denied = FileSystemException('removal denied');
+  bool failDelete = false;
+  bool failWrite = false;
+  final writing = Completer<void>();
+  final resume = Completer<void>();
+
+  @override
+  Future<void> remove(String key) async {
+    if (failDelete) throw denied;
+    await super.remove(key);
+  }
+
+  @override
+  Future<void> write(String key, String value) async {
+    if (failWrite) throw StateError('read only');
+    await super.write(key, value);
+  }
+
+  @override
+  Future<void> append(String key, String value, int expectedBytes) async {
+    writing.complete();
+    await resume.future;
+    await super.append(key, value, expectedBytes);
+  }
+}
+
 void main() {
   final lines = File('test/frames.jsonl').readAsLinesSync();
   final url = Uri.parse('wss://example.org/parcels');
+  test(
+      'logout reports failed deletion, invalidates old data, and can be retried',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('ds-logout-');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = _ControlledFiles(dir);
+    final cache = ViewCache(store, scope: 'alice');
+    final bob = ViewCache(store, scope: 'bob');
+    final initial = DeltaView.decode(lines.first);
+    await cache.save(url, initial);
+    final alice = await dir.list().single;
+    await File('${alice.path}.pending').writeAsString('interrupted checkpoint');
+    await bob.save(url, initial);
+    final errors = <Object>[];
+    final socket = StreamChannelController<dynamic>();
+    final client = DeltaSync(url,
+        cache: cache, onError: errors.add, connect: (_) => socket.foreign);
+    final observer = StreamIterator(client.watch());
+    expect(await observer.moveNext(), isTrue);
+    expect(client.current, isNotNull);
+    store.failDelete = true;
+    await expectLater(
+        client.close(clearCache: true), throwsA(same(store.denied)));
+    expect(errors, [store.denied]);
+    expect(client.current, isNull);
+    expect(await observer.moveNext(), isFalse);
+    expect(await client.watch().isEmpty, isTrue);
+    expect(await ViewCache(store, scope: 'alice').load(url), isNull);
+    store.failDelete = false;
+    await client.close(clearCache: true);
+    await client.close(clearCache: true);
+    expect(await dir.list().length, 1);
+    expect((await bob.load(url))!.rows, initial.rows);
+  });
+
+  test(
+      'read-only storage cannot silently pass logout without an error callback',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('ds-readonly-');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = _ControlledFiles(dir);
+    final cache = ViewCache(store, scope: 'alice');
+    await cache.save(url, DeltaView.decode(lines.first));
+    store
+      ..failWrite = true
+      ..failDelete = true;
+    final client = DeltaSync(url, cache: cache);
+    await expectLater(
+        client.close(clearCache: true), throwsA(same(store.denied)));
+    expect(await cache.load(url), isNull);
+    expect(await dir.list().length, 1);
+    store
+      ..failWrite = false
+      ..failDelete = false;
+    await client.close(clearCache: true);
+    expect(await dir.list().isEmpty, isTrue);
+  });
+
+  test('logout waits behind a slow append and discards the pending view',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('ds-slow-');
+    addTearDown(() => dir.delete(recursive: true));
+    final files = _ControlledFiles(dir);
+    final cache = ViewCache(files, scope: 'alice');
+    await cache.save(url, DeltaView.decode(lines.first));
+    final socket = StreamChannelController<dynamic>();
+    final client = DeltaSync(url, cache: cache, connect: (_) => socket.foreign);
+    final observer = StreamIterator(client.watch());
+    expect(await observer.moveNext(), isTrue);
+    await socket.local.stream.first;
+    socket.local.sink.add(lines[1]);
+    expect(await observer.moveNext(), isTrue);
+    await files.writing.future;
+    socket.local.sink.add(lines.last);
+    expect(await observer.moveNext(), isTrue);
+    final closing = client.close(clearCache: true);
+    expect(client.current, isNull);
+    expect(await dir.list().length, 1);
+    files.resume.complete();
+    await closing;
+    expect(await observer.moveNext(), isFalse);
+    expect(await dir.list().isEmpty, isTrue);
+    expect(await cache.load(url), isNull);
+  });
+
   test(
       'a warm listener and a second observer share one connection and resume correctly',
       () async {

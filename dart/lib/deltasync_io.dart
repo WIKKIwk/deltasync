@@ -26,13 +26,15 @@ class FileSnapshotStore implements AppendSnapshotStore {
   Future<void> write(String key, String value) async {
     final target = _file(key);
     await directory.create(recursive: true);
-    final temp = await directory.createTemp('.pending-');
+    // Keep the pending path scoped so logout can remove an interrupted
+    // checkpoint without touching other users in the same directory.
+    final temp = File('${target.path}.pending');
     try {
-      final file =
-          await File('${temp.path}/view').writeAsString(value, flush: true);
-      await file.rename(target.path);
-    } finally {
-      await temp.delete(recursive: true);
+      await temp.writeAsString(value, flush: true);
+      await temp.rename(target.path);
+    } catch (_) {
+      await _delete(temp);
+      rethrow;
     }
   }
 
@@ -54,6 +56,14 @@ class FileSnapshotStore implements AppendSnapshotStore {
   @override
   Future<void> remove(String key) async {
     final file = _file(key);
-    if (await file.exists()) await file.delete();
+    await Future.wait([_delete(file), _delete(File('${file.path}.pending'))]);
+  }
+
+  Future<void> _delete(File file) async {
+    try {
+      await file.delete();
+    } on PathNotFoundException {
+      // Empty caches and retries are successful. Other errors must surface.
+    }
   }
 }

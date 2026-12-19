@@ -96,7 +96,9 @@ class DeltaSync {
         for (final out in _listeners) {
           out.addError(error);
         }
-        unawaited(close(clearCache: true));
+        // Automatic policy shutdown has no caller to await the error.
+        // _clear reports storage failures through onError.
+        unawaited(close(clearCache: true).catchError((Object _) {}));
         return;
       }
       if (reset) {
@@ -182,21 +184,24 @@ class DeltaSync {
     }
   }
 
-  Future<void> _clear() async {
+  Future<void> _clear({bool propagate = false}) async {
     try {
       await cache?.clear(endpoint);
     } catch (error) {
       onError?.call(error);
+      if (propagate) rethrow;
     }
   }
 
+  /// Logout drains pending writes and clears RAM even if removal fails.
+  /// Await the error and retry with clearCache: true before reusing the scope.
   Future<void> close({bool clearCache = false}) async {
     _closed = true;
     _stop();
     if (clearCache) {
       _save?.cancel();
       _save = null;
-      _writing = _clear();
+      _writing = _clear(propagate: true);
     } else {
       _flush();
     }
