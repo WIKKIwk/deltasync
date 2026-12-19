@@ -1,6 +1,7 @@
 //! Opt-in PostgreSQL source. Pass a trusted, ordered SELECT and bind values
 //! separately. Each row must expose an id (string or integer).
 mod live;
+mod trigger;
 use crate::InvalidRow;
 pub use live::{PgFeed, Status};
 use serde_json::Value;
@@ -12,6 +13,8 @@ pub enum Error {
     Channel,
     #[error("an ordered SELECT is required")]
     EmptyQuery,
+    #[error("expected separate, nonempty PostgreSQL schema and table names of at most 63 bytes")]
+    Identifier,
     #[error("PostgreSQL listener disconnected")]
     Disconnected,
     #[error("PostgreSQL snapshot timed out")]

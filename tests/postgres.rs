@@ -1,7 +1,10 @@
 #![cfg(feature = "postgres")]
-use deltasync::postgres::PgSource;
-use serde_json::json;
-use sqlx::{PgPool, postgres::PgListener};
+use deltasync::postgres::{PgSource, Status};
+use serde_json::{Value, json};
+use sqlx::{
+    PgPool,
+    postgres::{PgListener, PgPoolOptions},
+};
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -65,10 +68,6 @@ async fn scoped_read_and_transactional_notifications() {
     assert_eq!(event.channel(), channel);
     assert!(event.payload().is_empty());
 }
-
-use deltasync::postgres::Status;
-use serde_json::Value;
-use sqlx::postgres::PgPoolOptions;
 
 #[tokio::test]
 #[ignore = "requires disposable deltasync_test PostgreSQL"]
@@ -186,5 +185,70 @@ async fn lost_single_connection_reloads_even_without_a_notification() {
     timeout(Duration::from_secs(5), pool.acquire())
         .await
         .unwrap()
+        .unwrap();
+}
+
+#[cfg(feature = "axum")]
+mod common;
+
+#[cfg(feature = "axum")]
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn statement_trigger_to_websocket_tracks_an_ordered_window() {
+    use common::{connect, read};
+    let pool = database().await;
+    let table = format!("delivery_{}", rand::random::<u64>());
+    sqlx::query(&format!(
+        "CREATE TABLE public.{table}(id int PRIMARY KEY, priority int)"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let source = PgSource::new(
+        &table,
+        &format!("SELECT id,priority FROM public.{table} ORDER BY priority,id LIMIT 2"),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        source
+            .install_trigger(&pool, "public", &table)
+            .await
+            .unwrap();
+    }
+    let app = axum::Router::new().route("/queue", source.start(&pool).await.unwrap().route());
+    let mut ws = connect(app, Value::Null).await;
+    assert_eq!(read(&mut ws).await["rows"], json!([]));
+    sqlx::query(&format!(
+        "INSERT INTO public.{table} VALUES (1,2),(2,1),(3,3)"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let insert = read(&mut ws).await;
+    assert_eq!(insert["changes"][0]["order"], json!(["2", "1"]));
+    sqlx::query(&format!("UPDATE public.{table} SET priority=0 WHERE id=3"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let reorder = read(&mut ws).await;
+    assert_eq!(reorder["changes"][0]["order"], json!(["3", "2"]));
+    assert_eq!(reorder["changes"][0]["remove"], json!(["1"]));
+    sqlx::query(&format!("DELETE FROM public.{table} WHERE id=3"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        read(&mut ws).await["changes"][0]["order"],
+        json!(["2", "1"])
+    );
+    sqlx::query(&format!("TRUNCATE public.{table}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(read(&mut ws).await["changes"][0]["order"], json!([]));
+    drop(ws);
+    sqlx::query(&format!("DROP TABLE public.{table}"))
+        .execute(&pool)
+        .await
         .unwrap();
 }
