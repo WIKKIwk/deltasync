@@ -25,8 +25,11 @@ class _Meter extends FileSnapshotStore {
 Future<void> main(List<String> args) async {
   final profile = args.contains('--restore');
   final sustained = args.contains('--sustained');
-  final dir = await Directory(
-          args.where((s) => s != '--restore' && s != '--sustained').single)
+  final grouped = args.contains('--grouped');
+  final dir = await Directory(args
+          .where(
+              (s) => s != '--restore' && s != '--sustained' && s != '--grouped')
+          .single)
       .createTemp('ds-disk-');
   try {
     final store = _Meter(dir);
@@ -133,10 +136,25 @@ Future<void> main(List<String> args) async {
       await measure('sustained', 501,
           (i) => apply([status((7919 * (i + 21)) % size, i + 22)]));
     }
-    final retained = await dir
-        .list()
+    if (grouped) {
+      await measure('groups32', 61,
+          (i) => apply([for (var j = 0; j < 32; j++) status(j, 3000 + i)]));
+      await measure('groups9', 61, (i) {
+        for (var j = 0; j < 9; j++) {
+          apply([status(j, 4000 + i)]);
+        }
+      });
+    }
+    final files = await dir
+        .list(recursive: true)
+        .where((entry) => entry is File)
         .cast<File>()
-        .fold<int>(0, (n, f) => n + f.lengthSync());
+        .toList();
+    final retained = files.fold<int>(0, (n, f) => n + f.lengthSync());
+    verify(retained ==
+        metrics.values
+            .whereType<Map<String, int>>()
+            .fold<int>(0, (n, m) => n + m['total_bytes']!));
     elapsed
       ..reset()
       ..start();
@@ -160,6 +178,7 @@ Future<void> main(List<String> args) async {
       'rows': size,
       'revision': view.revision,
       'retained_bytes': retained,
+      'files': files.length,
       'metrics': metrics
     }));
   } finally {
