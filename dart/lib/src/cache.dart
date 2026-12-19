@@ -77,7 +77,7 @@ class ViewCache {
     var stamp = initial;
     late DeltaView view;
     try {
-      view = DeltaView.decode(lines[2]);
+      view = decodeCheckpoint(lines[2]);
     } on FormatException {
       return null;
     }
@@ -183,7 +183,7 @@ class ViewCache {
     // a fresh generation so stale slots cannot match a same-millisecond save.
     final generation =
         native ? '$stamp' : '$stamp.${Random().nextInt(1 << 30)}';
-    final data = view.encode();
+    final data = encodeCheckpoint(view);
     final digest = _hash('$key\n$generation\n$data');
     final record = '$generation\n$digest\n$data';
     final bytes = utf8.encode(record).length;

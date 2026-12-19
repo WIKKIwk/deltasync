@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:crypto/crypto.dart';
 import 'package:deltasync/deltasync.dart';
 import 'package:deltasync/deltasync_io.dart';
 import 'package:test/test.dart';
@@ -15,7 +16,13 @@ void main() {
     final lines = File('test/frames.jsonl').readAsLinesSync();
     await open().save(uri, DeltaView.decode(lines.first));
     final file = await dir.list().single as File;
-    final base = await file.readAsString();
+    // Recreate a pre-block file with its original digest and scoped key.
+    final key = file.uri.pathSegments.last.split('.').first;
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final old = DeltaView.decode(lines.first).encode();
+    final digest = sha256.convert(utf8.encode('$key\n$stamp\n$old'));
+    final base = '$stamp\n$digest\n$old';
+    await file.writeAsString(base);
     expect(base.split('\n'), hasLength(3));
     final cache = open();
     final first = await cache.load(uri);

@@ -1,0 +1,166 @@
+import 'dart:convert';
+import 'package:deltasync/src/view.dart';
+import 'package:test/test.dart';
+
+const cursor = {
+  'epoch': [4, 2, 7, 1],
+  'rev': 6
+};
+DeltaView snapshot(List<RowData> rows) =>
+    DeltaView.decode(jsonEncode({'v': 1, 'cursor': cursor, 'rows': rows}));
+
+void main() {
+  test(
+      'blocks keep field order, missing and null values and deeply immutable JSON',
+      () {
+    final original = snapshot([
+      for (var i = 0; i < 258; i++)
+        {
+          'value': [
+            null,
+            {'flag': true}
+          ],
+          'id': 'ўзбек😀$i',
+          '': null,
+          'score': i + 0.5,
+        },
+      {'id': 'a', 'value': null},
+      {'value': false, 'id': 'b'},
+      {'id': 'c'},
+      {'id': 'd'},
+    ]);
+    final data = encodeCheckpoint(original);
+    expect(data.length, lessThan(original.encode().length));
+    expect(() => DeltaView.decode(data), throwsFormatException);
+    final view = decodeCheckpoint(data);
+    expect(view.encode(), original.encode());
+    expect(encodeCheckpoint(view), data);
+    final row = view.rows[128];
+    expect(row.containsKey(''), isTrue);
+    expect(row.containsKey('missing'), isFalse);
+    expect(row['missing'], isNull);
+    expect(() => row['id'] = 'bad', throwsUnsupportedError);
+    expect(() => row.remove('score'), throwsUnsupportedError);
+    expect(() => row['value'][1]['flag'] = false, throwsUnsupportedError);
+    expect(() => row['value'].clear(), throwsUnsupportedError);
+    expect(() => view.cursor['epoch'][0] = 5, throwsUnsupportedError);
+    final next = DeltaView.decode(
+        jsonEncode({
+          'v': 1,
+          'base': 6,
+          'cursor': {...cursor, 'rev': 7},
+          'changes': [
+            {
+              'unset': {
+                'ўзбек😀128': ['']
+              },
+              'set': {
+                'ўзбек😀128': {'score': 3}
+              },
+            }
+          ]
+        }),
+        previous: view);
+    expect(next.rows[128].containsKey(''), isFalse);
+    expect(next.rows[128]['score'], 3);
+    expect(next.rows[129], same(view.rows[129]));
+    expect(view.encode(), original.encode());
+  });
+
+  test('empty and singleton checkpoints and legacy snapshots round trip', () {
+    for (final view in [
+      snapshot([]),
+      snapshot([
+        {'id': 'abc'}
+      ]),
+      snapshot([
+        {'id': 'one'},
+        {'id': 'two'}
+      ])
+    ]) {
+      expect(decodeCheckpoint(view.encode()).encode(), view.encode());
+      expect(decodeCheckpoint(encodeCheckpoint(view)).encode(), view.encode());
+    }
+  });
+
+  test('bad versions, field layouts, lengths, IDs or cursors never publish',
+      () {
+    final valid = [
+      ['id'],
+      ['a', 'b']
+    ];
+    for (final data in [
+      [2, cursor, valid],
+      [
+        1,
+        {...cursor, 'rev': -1},
+        valid
+      ],
+      [
+        1,
+        cursor,
+        [
+          ['id', 'id'],
+          ['a', 'b']
+        ]
+      ],
+      [
+        1,
+        cursor,
+        [
+          ['id', 'key'],
+          ['a']
+        ]
+      ],
+      [
+        1,
+        cursor,
+        [
+          ['x'],
+          ['a']
+        ]
+      ],
+      [
+        1,
+        cursor,
+        [
+          ['id'],
+          [null]
+        ]
+      ],
+      [
+        1,
+        cursor,
+        [
+          ['id'],
+          ['']
+        ]
+      ],
+      [
+        1,
+        cursor,
+        [
+          ['id'],
+          ['a', 'a']
+        ]
+      ],
+      [
+        1,
+        cursor,
+        valid,
+        {'id': 'a'}
+      ],
+      [1, cursor, valid, null],
+      [
+        1,
+        cursor,
+        [
+          ['id'],
+          List.generate(129, (i) => '$i')
+        ]
+      ],
+    ]) {
+      expect(() => decodeCheckpoint(jsonEncode(data)), throwsFormatException);
+    }
+  });
+}

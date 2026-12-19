@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' show max;
 import 'sequence.dart';
 
+part 'checkpoint.dart';
 part 'order.dart';
 part 'row_index.dart';
 
@@ -83,6 +84,26 @@ void _track(_Rows previous, _Rows next, String message) {
   ];
 }
 
+String _snapshotId(dynamic id) {
+  if (id is! String || id.isEmpty) {
+    throw const FormatException('Invalid snapshot ID');
+  }
+  return id;
+}
+
+RowData _checkedCursor(dynamic version, dynamic raw) {
+  final cursor = _map(raw);
+  final epoch = cursor['epoch'];
+  final rev = cursor['rev'];
+  _require(version == 1 &&
+      epoch is List &&
+      epoch.length == 4 &&
+      epoch.every((n) => n is int && n >= 0 && n <= 0xffffffff) &&
+      rev is int &&
+      rev >= 0);
+  return _freeze(cursor) as RowData;
+}
+
 /// Immutable ordered data. A non-live view may be restored or disconnected.
 class DeltaView {
   final _Rows _state;
@@ -98,16 +119,9 @@ class DeltaView {
   /// Apply all missed changes together. Failure leaves [previous] untouched.
   static DeltaView decode(String message, {DeltaView? previous}) {
     final frame = _map(jsonDecode(message));
-    final cursor = _map(frame['cursor']);
-    final epoch = cursor['epoch'];
-    final rev = cursor['rev'];
-    _require(frame['v'] == 1 &&
-        epoch is List &&
-        epoch.length == 4 &&
-        epoch.every((n) => n is int && n >= 0 && n <= 0xffffffff) &&
-        rev is int &&
-        rev >= 0);
-    final nextCursor = _freeze(cursor) as RowData;
+    final nextCursor = _checkedCursor(frame['v'], frame['cursor']);
+    final epoch = nextCursor['epoch'];
+    final rev = nextCursor['rev'];
     if (frame.containsKey('rows')) {
       final rows = frame['rows'];
       if (rows is! List || frame.containsKey('changes')) {
@@ -116,10 +130,7 @@ class DeltaView {
       final index = _RowIndex();
       final ids = <_Key>[];
       for (final row in rows) {
-        final id = _map(row)['id'];
-        if (id is! String || id.isEmpty) {
-          throw const FormatException('Invalid snapshot ID');
-        }
+        final id = _snapshotId(_map(row)['id']);
         ids.add(index.add(id, _freeze(row) as RowData));
       }
       return DeltaView._(_Rows(_Order.from(ids), index), nextCursor, true);
