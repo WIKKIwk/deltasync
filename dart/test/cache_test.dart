@@ -5,7 +5,87 @@ import 'package:deltasync/deltasync.dart';
 import 'package:deltasync/deltasync_io.dart';
 import 'package:test/test.dart';
 
+// Exercise the page boundary on every test platform, including Linux CI.
+class _AlignedFiles extends FileSnapshotStore {
+  _AlignedFiles(super.directory);
+  @override
+  int get journalAlignment => 16384;
+}
+
 void main() {
+  test('aligned UTF-8 checkpoint reopens and appends only the new delta',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('ds-align-');
+    addTearDown(() => dir.delete(recursive: true));
+    final uri = Uri.parse('wss://example.org/items');
+    final files = _AlignedFiles(dir);
+    final page = files.journalAlignment;
+    ViewCache open([int limit = 1024 * 1024]) =>
+        ViewCache(files, scope: 'tenant', maxBytes: limit);
+    final view = DeltaView.decode(jsonEncode({
+      'v': 1,
+      'cursor': {
+        'epoch': [1, 2, 3, 4],
+        'rev': 0
+      },
+      'rows': [
+        {'id': 'bir', 'note': '😀' * (page * 8 - 80), 'status': 0},
+        {'id': 'ikki', 'note': 'salom', 'status': 1}
+      ]
+    }));
+    await open().save(uri, view);
+    final file = await dir.list().single as File;
+    final base = await file.readAsString();
+    final raw = base.trimRight();
+    final minimum = utf8.encode(raw).length;
+    expect(base.length, greaterThan(raw.length));
+    expect(await file.length(), 32 * page);
+    expect(base.length - raw.length, lessThanOrEqualTo(minimum ~/ 100));
+    final cache = open();
+    final restored = (await cache.load(uri))!;
+    expect(restored.encode(), view.encode());
+    final next = DeltaView.decode(
+        jsonEncode({
+          'v': 1,
+          'base': 0,
+          'cursor': {...view.cursor, 'rev': 1},
+          'changes': [
+            {
+              'set': {
+                'bir': {'status': 2}
+              }
+            }
+          ]
+        }),
+        previous: restored);
+    await cache.save(uri, next);
+    expect(await file.readAsString(), startsWith('$base\n'));
+    expect(await file.length(), lessThan(32 * page + 300));
+    expect((await open().load(uri))!.encode(), next.encode());
+
+    // Padding is included in the digest. It must not cause eviction or
+    // consume the last bytes reserved for deltas on a tight budget.
+    await file.writeAsString(raw);
+    expect(await open().load(uri), isNull);
+    final capped = open(minimum + 500);
+    await capped.save(uri, view);
+    expect(await file.length(), minimum);
+    expect((await capped.load(uri))!.encode(), view.encode());
+    await open(minimum - 1).save(uri, view);
+    expect(await dir.list().isEmpty, isTrue);
+  });
+
+  test('small files are not padded to an entire page', () async {
+    final dir = await Directory.systemTemp.createTemp('ds-small-');
+    addTearDown(() => dir.delete(recursive: true));
+    final view =
+        DeltaView.decode(File('test/frames.jsonl').readAsLinesSync().first);
+    final cache = ViewCache(_AlignedFiles(dir), scope: 'small');
+    await cache.save(Uri.parse('wss://example.org/items'), view);
+    final file = await dir.list().single as File;
+    expect((await file.readAsString()).endsWith(']'), isTrue);
+  });
+
   test(
       'legacy checkpoint, mixed replay, ACK and torn UTF-8 suffix recover atomically',
       () async {

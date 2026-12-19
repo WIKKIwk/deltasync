@@ -1,13 +1,20 @@
 import 'dart:convert';
 import 'dart:io';
-import 'deltasync.dart';
+import 'src/cache.dart' show JournalLayout;
 
 /// Use an app-private directory. Data is stored as plaintext.
-class FileSnapshotStore implements AppendSnapshotStore {
+class FileSnapshotStore implements JournalLayout {
+  static final _validKey = RegExp(r'^[0-9a-f]{64}$');
+
+  // Start the journal on a fresh VM page on Apple silicon. Keep other
+  // platforms and small checkpoints byte-for-byte compatible.
+  @override
+  int get journalAlignment => Platform.isMacOS || Platform.isIOS ? 16384 : 1;
+
   final Directory directory;
   FileSnapshotStore(this.directory);
   File _file(String key) {
-    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(key)) {
+    if (!_validKey.hasMatch(key)) {
       throw ArgumentError('Bad key');
     }
     return File('${directory.path}/$key.snapshot');

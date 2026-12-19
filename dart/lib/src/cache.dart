@@ -17,6 +17,11 @@ abstract interface class AppendSnapshotStore implements SnapshotStore {
   Future<void> append(String key, String value, int expectedBytes);
 }
 
+/// Internal hint for stores where flushing a partial page is expensive.
+abstract interface class JournalLayout implements AppendSnapshotStore {
+  int get journalAlignment;
+}
+
 /// Use one instance per authorized view, including tenant, account, grants and
 /// query in scope. The URL's query may contain a short-lived ticket.
 class ViewCache {
@@ -183,11 +188,26 @@ class ViewCache {
     // a fresh generation so stale slots cannot match a same-millisecond save.
     final generation =
         native ? '$stamp' : '$stamp.${Random().nextInt(1 << 30)}';
-    final data = encodeCheckpoint(view);
+    var data = encodeCheckpoint(view);
+    // ASCII timestamp, two newlines and a SHA-256 hex digest.
+    var bytes = generation.length + 2 + 64 + utf8.encode(data).length;
+    if (bytes > maxBytes) return _remove(key);
+    if (target is JournalLayout) {
+      final page = target.journalAlignment;
+      if (page > 1) {
+        final padding = (-bytes) % page;
+        // Checksum ordinary JSON whitespace. Bound its cost to 1% and
+        // leave a page for the journal even with a tight custom byte cap.
+        if (padding > 0 &&
+            padding <= bytes ~/ 100 &&
+            bytes + padding + page <= maxBytes) {
+          data += ' ' * padding;
+          bytes += padding;
+        }
+      }
+    }
     final digest = _hash('$key\n$generation\n$data');
     final record = '$generation\n$digest\n$data';
-    final bytes = utf8.encode(record).length;
-    if (bytes > maxBytes) return _remove(key);
     _head = null;
     await target.write(key, record);
     if (!native &&
