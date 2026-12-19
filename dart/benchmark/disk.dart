@@ -26,9 +26,13 @@ Future<void> main(List<String> args) async {
   final profile = args.contains('--restore');
   final sustained = args.contains('--sustained');
   final grouped = args.contains('--grouped');
+  final long = args.contains('--long');
   final dir = await Directory(args
-          .where(
-              (s) => s != '--restore' && s != '--sustained' && s != '--grouped')
+          .where((s) =>
+              s != '--restore' &&
+              s != '--sustained' &&
+              s != '--grouped' &&
+              s != '--long')
           .single)
       .createTemp('ds-disk-');
   try {
@@ -145,6 +149,11 @@ Future<void> main(List<String> args) async {
         }
       });
     }
+    // Much longer than the standard run, below the 4,096-batch roll-over.
+    if (long) {
+      await measure('long', 2001,
+          (i) => apply([status((7919 * (i + 21)) % size, i + 22)]));
+    }
     final files = await dir
         .list(recursive: true)
         .where((entry) => entry is File)
@@ -155,10 +164,12 @@ Future<void> main(List<String> args) async {
         metrics.values
             .whereType<Map<String, int>>()
             .fold<int>(0, (n, m) => n + m['total_bytes']!));
+    // Time a new instance without any retained writer state.
+    final reader = ViewCache(FileSnapshotStore(dir), scope: 'benchmark');
     elapsed
       ..reset()
       ..start();
-    final restored = await open().load(uri);
+    final restored = await reader.load(uri);
     elapsed.stop();
     metrics['load_us'] = elapsed.elapsedMicroseconds;
     verify(restored != null &&
