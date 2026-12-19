@@ -19,7 +19,7 @@ Each time is the median of three per-process medians. [Raw measurements](dart-ra
 
 - An ID index maps each row to a stable slot. On a field edit the client copies only the changed row and the path to its page. A replay shares those writable pages until the whole batch passes validation. Previously published views keep their own pages.
 - Range edits reuse unchanged order blocks. Fingerprint verification reuses a block's result when its incoming hash matches. A move near the front can still require checking IDs through the entire suffix. The first range edit also verifies the base order. Replacing the last row shows the favorable case with a long unchanged prefix.
-- Full snapshots and explicit full orders still require a linear pass. Building the index and reading through the new pages cost time during initial load and full serialization. Optional disk persistence still serializes a complete snapshot.
+- Full snapshots and explicit full orders still require a linear pass. Building the index and reading through the new pages cost time during initial load and full serialization. The version measured here still serialized a complete snapshot on each disk save. See the [subsequent disk benchmark](dart-disk.md) for incremental persistence.
 
 ## Method
 
