@@ -1,0 +1,152 @@
+import 'dart:convert';
+import 'dart:math';
+import 'package:deltasync/deltasync.dart';
+import 'package:test/test.dart';
+
+const epoch = [1, 2, 3, 4];
+DeltaView snapshot(List<RowData> rows) => DeltaView.decode(jsonEncode({
+      'v': 1,
+      'cursor': {'epoch': epoch, 'rev': 0},
+      'rows': rows,
+    }));
+DeltaView apply(DeltaView view, List<RowData> changes) => DeltaView.decode(
+    jsonEncode({
+      'v': 1,
+      'cursor': {'epoch': epoch, 'rev': view.revision + changes.length},
+      'base': view.revision,
+      'changes': changes,
+    }),
+    previous: view);
+
+void main() {
+  test('field replay shares untouched rows and keeps branches immutable', () {
+    final initial = snapshot(List.generate(4000, (i) => {'id': 'k$i', 'a': 0}));
+    final updates = List.generate(
+        256,
+        (i) => <String, dynamic>{
+              'set': {
+                'k${i * 13}': {'a': i + 1}
+              },
+            });
+    final next = apply(initial.disconnected(), updates);
+    final other = apply(initial, [
+      {
+        'set': {
+          'k0': {
+            'x': [1, 2]
+          }
+        }
+      }
+    ]);
+    expect(initial.rows.first['a'], 0);
+    expect(next.rows.first['a'], 1);
+    expect(other.rows.first['a'], 0);
+    expect(next.rows.last, same(initial.rows.last));
+    expect(apply(next.disconnected(), []).rows, same(next.rows));
+    expect(() => next.rows.clear(), throwsUnsupportedError);
+    expect(() => next.rows[0] = initial.rows.first, throwsUnsupportedError);
+    expect(() => other.rows.first['x'].add(3), throwsUnsupportedError);
+    expect(DeltaView.decode(next.encode()).rows, next.rows);
+    expect(next.revision, 256);
+    for (var i = 0; i < 256; i++) {
+      expect(next.rows[i * 13]['a'], i + 1);
+      expect(initial.rows[i * 13]['a'], 0);
+    }
+  });
+
+  test('failed batch cannot leak edits into earlier snapshots', () {
+    final view = snapshot([
+      {'id': '001', 'flag': true},
+      {'id': '1'}
+    ]);
+    final original = view.encode();
+    for (final bad in <RowData>[
+      {
+        'set': {
+          'missing': {'a': 1}
+        }
+      },
+      {
+        'unset': {
+          '1': ['id']
+        }
+      },
+      {
+        'remove': ['001', '001']
+      },
+      {
+        'remove': ['001'],
+        'add': {
+          'new': {'id': 'new'}
+        }
+      },
+      {
+        'order': ['1', '1']
+      },
+      {
+        'add': {
+          '1': {'id': '1'}
+        }
+      },
+    ]) {
+      expect(
+          () => apply(view, [
+                {
+                  'set': {
+                    '1': {'a': 2}
+                  }
+                },
+                bad
+              ]),
+          throwsFormatException);
+      expect(view.encode(), original);
+    }
+    final replaced = apply(view, [
+      {
+        'remove': ['001'],
+        'add': {
+          '001': {'id': '001'}
+        }
+      }
+    ]);
+    expect(replaced.rows.first, {'id': '001'});
+    expect(replaced.rows.last, same(view.rows.last));
+  });
+
+  test('random mixed changes agree with full materialization and held views',
+      () {
+    final random = Random(74);
+    final rows =
+        List.generate(150, (i) => <String, dynamic>{'id': 'row-$i', 'v': 0});
+    var view = snapshot(rows);
+    final saved = <(DeltaView, String)>[];
+    for (var i = 1; i <= 350; i++) {
+      final pos = random.nextInt(rows.length);
+      final id = rows[pos]['id'] as String;
+      final change = <String, dynamic>{};
+      switch (random.nextInt(4)) {
+        case 0:
+          final row = {'id': 'new-$i', 'v': i};
+          change['remove'] = [id];
+          change['add'] = {row['id']: row};
+          rows[pos] = row;
+        case 1:
+          rows.insert(random.nextInt(rows.length), rows.removeAt(pos));
+        default:
+          rows[pos]['v'] = i;
+          change['set'] = {
+            id: {'v': i}
+          };
+      }
+      if (!change.containsKey('set')) {
+        change['order'] = [for (final row in rows) row['id']];
+      }
+      view = apply(view, [change]);
+      if (i % 20 == 0) saved.add((view, view.encode()));
+      expect(view.rows, rows);
+    }
+    for (final (old, encoded) in saved) {
+      expect(old.encode(), encoded);
+    }
+  });
+}

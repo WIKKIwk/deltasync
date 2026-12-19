@@ -1,5 +1,8 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'sequence.dart';
+
+part 'row_index.dart';
 
 typedef RowData = Map<String, dynamic>;
 
@@ -32,12 +35,13 @@ List<String> _ids(dynamic value) {
 
 /// Immutable ordered data. A non-live view may be restored or disconnected.
 class DeltaView {
-  final List<RowData> rows;
+  final _Rows _state;
+  List<RowData> get rows => _state.readOnly;
   final RowData cursor;
   final bool live;
   int get revision => cursor['rev'] as int;
-  DeltaView._(this.rows, this.cursor, this.live);
-  DeltaView disconnected() => DeltaView._(rows, cursor, false);
+  DeltaView._(this._state, this.cursor, this.live);
+  DeltaView disconnected() => DeltaView._(_state, cursor, false);
   String encode() => jsonEncode({'v': 1, 'cursor': cursor, 'rows': rows});
   String get hello => jsonEncode({'v': 1, 'cursor': cursor});
 
@@ -59,14 +63,17 @@ class DeltaView {
       if (rows is! List || frame.containsKey('changes')) {
         throw const FormatException('Invalid snapshot');
       }
-      final seen = <String>{};
-      final frozen = <RowData>[];
+      final index = _RowIndex();
+      final ids = <String>[];
       for (final row in rows) {
         final id = _map(row)['id'];
-        _require(id is String && id.isNotEmpty && seen.add(id));
-        frozen.add(_freeze(row) as RowData);
+        if (id is! String || id.isEmpty || index.containsKey(id)) {
+          throw const FormatException('Invalid snapshot ID');
+        }
+        ids.add(id);
+        index.put(id, _freeze(row) as RowData);
       }
-      return DeltaView._(List.unmodifiable(frozen), nextCursor, true);
+      return DeltaView._(_Rows(ids, index), nextCursor, true);
     }
     final changes = frame['changes'];
     if (previous == null ||
@@ -76,9 +83,9 @@ class DeltaView {
         rev != previous.revision + changes.length) {
       throw const FormatException('Unproven DeltaSync cursor');
     }
-    if (changes.isEmpty) return DeltaView._(previous.rows, nextCursor, true);
-    final byId = {for (final row in previous.rows) row['id'] as String: row};
-    var ids = byId.keys.toList();
+    if (changes.isEmpty) return DeltaView._(previous._state, nextCursor, true);
+    final byId = _RowIndex.fork(previous._state.index);
+    var ids = previous._state.ids;
     for (final raw in changes) {
       final change = _map(raw);
       _require(change.isNotEmpty &&
@@ -90,16 +97,19 @@ class DeltaView {
             'order',
             'edit'
           }.contains));
+      final removed = <String>{};
       if (change.containsKey('remove')) {
         for (final id in _ids(change['remove'])) {
-          _require(byId.remove(id) != null);
+          byId.remove(id);
+          removed.add(id);
         }
       }
       if (change.containsKey('add')) {
         _map(change['add']).forEach((id, row) {
           _require(
               id.isNotEmpty && !byId.containsKey(id) && _map(row)['id'] == id);
-          byId[id] = _freeze(row) as RowData;
+          byId.put(id, _freeze(row) as RowData);
+          removed.remove(id);
         });
       }
       final sets =
@@ -124,19 +134,23 @@ class DeltaView {
           _require(!values.containsKey('id'));
           values.forEach((key, value) => row[key] = _freeze(value));
         }
-        byId[id] = Map.unmodifiable(row);
+        byId.put(id, Map.unmodifiable(row));
       }
       if (change.containsKey('edit')) {
         _require(!change.containsKey('order'));
         ids = applySequenceEdit(ids, change['edit']);
       } else if (change.containsKey('order')) {
         ids = _ids(change['order']);
+      } else {
+        // Field edits cannot change membership. A remove followed by an
+        // add of the same ID also keeps its original position.
+        _require(removed.isEmpty && ids.length == byId.length);
+        continue;
       }
       _require(ids.length == byId.length &&
           ids.toSet().length == ids.length &&
           ids.every(byId.containsKey));
     }
-    return DeltaView._(
-        List.unmodifiable(ids.map((id) => byId[id]!)), nextCursor, true);
+    return DeltaView._(_Rows(ids, byId), nextCursor, true);
   }
 }
