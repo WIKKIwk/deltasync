@@ -24,7 +24,9 @@ class _Meter extends FileSnapshotStore {
 
 Future<void> main(List<String> args) async {
   final profile = args.contains('--restore');
-  final dir = await Directory(args.where((s) => s != '--restore').single)
+  final sustained = args.contains('--sustained');
+  final dir = await Directory(
+          args.where((s) => s != '--restore' && s != '--sustained').single)
       .createTemp('ds-disk-');
   try {
     final store = _Meter(dir);
@@ -125,6 +127,12 @@ Future<void> main(List<String> args) async {
         (i) => apply([
               {'edit': i.isEven ? forward : back}
             ]));
+    // Cross several native pages with separately flushed single-row edits.
+    // Keep the original workload unchanged for comparisons with past runs.
+    if (sustained) {
+      await measure('sustained', 501,
+          (i) => apply([status((7919 * (i + 21)) % size, i + 22)]));
+    }
     final retained = await dir
         .list()
         .cast<File>()
