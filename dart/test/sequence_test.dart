@@ -1,4 +1,4 @@
-import 'package:deltasync/src/sequence.dart';
+import 'package:deltasync/patch.dart';
 import 'package:test/test.dart';
 
 void main() {

@@ -4,6 +4,10 @@ Keep an ordered JSON list in sync between an Axum application and Dart or Flutte
 
 **0.1 engineering preview.** One server process, one authorized view per feed, one socket per watched client. The database and the UI remain in the application. See the [extraction map](docs/extraction.md) for the scope of this first version.
 
+## Integrate with an existing stream
+
+For typed snapshots with application-managed authorization, cursors and storage, use Rust `deltasync::patch` and Dart `package:deltasync/patch.dart`. Pair `map_patch` with `applyMapPatch` and `nested_patch` with `applyNestedPatch`. A missing patch leaves the baseline intact. For ordered lists, `sequence_map_patch` adds an optional `edit` map to the upserts and removals. Apply each edit with `applySequenceEdit` against the original list after checking protocol support and disjoint keys. Verify scope and revision before applying any changes. Publish once all fields validate, or request a fresh snapshot on failure. These helpers do not open a socket or create a second cache.
+
 ## Try the parcel queue
 
 With Rust and Dart installed, run `cargo run --locked --example parcels` at the repository root. In a second terminal, enter `dart/`, run `dart pub get`, then `dart run example/parcels.dart`. The server listens on loopback. The CLI prints five frames and exits. Run the CLI again to see the last saved queue before confirmation.

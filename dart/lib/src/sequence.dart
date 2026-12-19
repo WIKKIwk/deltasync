@@ -99,20 +99,28 @@ String readSequenceEdit(
   return raw['hash'] as String;
 }
 
+/// Materialize a validated edit without mutating the previous list.
 List<String> applySequenceEdit(List<String> before, Object? raw) {
   if (before.toSet().length != before.length) {
     throw const FormatException('duplicate IDs in baseline');
   }
   final result = <String>[];
-  final hash = readSequenceEdit(
-      raw,
-      before.length,
-      sequenceFingerprint(before),
-      (start, count) => result.addAll(before.getRange(start, start + count)),
-      result.addAll);
-  if (result.contains('') ||
-      result.toSet().length != result.length ||
-      sequenceFingerprint(result) != hash) {
+  final seen = <String>{};
+  void add(String id) {
+    // Reject repeated copy ranges before they can expand the entire result.
+    if (id.isEmpty || !seen.add(id)) {
+      throw const FormatException('invalid sequence edit identity');
+    }
+    result.add(id);
+  }
+
+  final hash = readSequenceEdit(raw, before.length, sequenceFingerprint(before),
+      (start, count) {
+    for (var i = start; i < start + count; i++) {
+      add(before[i]);
+    }
+  }, (ids) => ids.forEach(add));
+  if (sequenceFingerprint(result) != hash) {
     throw const FormatException('sequence edit result mismatch');
   }
   return result;

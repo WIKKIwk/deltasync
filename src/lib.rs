@@ -1,5 +1,6 @@
 //! Ordered JSON collections with bounded replay. Each Feed represents one
 //! authorized view. Publish in commit order, never from an untrusted client.
+pub mod patch;
 #[cfg(feature = "postgres")]
 pub mod postgres;
 mod sequence;

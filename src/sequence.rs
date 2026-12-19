@@ -6,7 +6,8 @@
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
-pub(crate) fn fingerprint(ids: &[String]) -> String {
+/// Order-sensitive UTF-8 checksum for detecting stale sequences.
+pub fn fingerprint(ids: &[String]) -> String {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for id in ids {
         // 0xff cannot occur in UTF-8, so boundaries remain unambiguous.
@@ -20,7 +21,7 @@ pub(crate) fn fingerprint(ids: &[String]) -> String {
 
 /// Returns an edit only when it is smaller than the full replacement array.
 /// All work and allocated operation storage are O(before.len + after.len).
-pub(crate) fn sequence_edit(before: &[String], after: &[String]) -> Option<Value> {
+pub fn sequence_edit(before: &[String], after: &[String]) -> Option<Value> {
     if before == after || before.is_empty() || after.is_empty() {
         return None;
     }
