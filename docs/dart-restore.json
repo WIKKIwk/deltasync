@@ -1,0 +1,522 @@
+{
+  "before": {
+    "ref": "532f5db4a059de51b3bb4d5a7582d41346f80f07",
+    "runs": [
+      {
+        "sdk": "3.14.0",
+        "rows": 100000,
+        "revision": 231,
+        "retained_bytes": 4296161,
+        "metrics": {
+          "snapshot": {
+            "n": 1,
+            "p50_us": 176585,
+            "p95_us": 176585,
+            "median_bytes": 4277922,
+            "total_bytes": 4277922
+          },
+          "status": {
+            "n": 21,
+            "p50_us": 469,
+            "p95_us": 709,
+            "median_bytes": 200,
+            "total_bytes": 4187
+          },
+          "replay32": {
+            "n": 5,
+            "p50_us": 775,
+            "p95_us": 1085,
+            "median_bytes": 1339,
+            "total_bytes": 6695
+          },
+          "burst": {
+            "n": 5,
+            "p50_us": 827,
+            "p95_us": 1168,
+            "median_bytes": 1161,
+            "total_bytes": 5805
+          },
+          "move": {
+            "n": 5,
+            "p50_us": 387,
+            "p95_us": 461,
+            "median_bytes": 312,
+            "total_bytes": 1552
+          },
+          "load_us": 124063,
+          "logout_us": 318
+        },
+        "process": {
+          "wall_s": 0.64,
+          "user_s": 0.44,
+          "system_s": 0.04,
+          "peak_rss_bytes": 225902592
+        },
+        "separate_restore_run": {
+          "base": {
+            "restore_us": [
+              108136,
+              92964,
+              124278,
+              96508,
+              123651
+            ],
+            "first_edit_us": [
+              5355,
+              13,
+              15,
+              15,
+              14
+            ]
+          },
+          "journal": {
+            "restore_us": [
+              122825,
+              104187,
+              130330,
+              107150,
+              129033
+            ],
+            "first_edit_us": [
+              7,
+              5,
+              5,
+              7,
+              5
+            ]
+          }
+        }
+      },
+      {
+        "sdk": "3.14.0",
+        "rows": 100000,
+        "revision": 231,
+        "retained_bytes": 4296161,
+        "metrics": {
+          "snapshot": {
+            "n": 1,
+            "p50_us": 175972,
+            "p95_us": 175972,
+            "median_bytes": 4277922,
+            "total_bytes": 4277922
+          },
+          "status": {
+            "n": 21,
+            "p50_us": 529,
+            "p95_us": 697,
+            "median_bytes": 200,
+            "total_bytes": 4187
+          },
+          "replay32": {
+            "n": 5,
+            "p50_us": 737,
+            "p95_us": 1078,
+            "median_bytes": 1339,
+            "total_bytes": 6695
+          },
+          "burst": {
+            "n": 5,
+            "p50_us": 863,
+            "p95_us": 1215,
+            "median_bytes": 1161,
+            "total_bytes": 5805
+          },
+          "move": {
+            "n": 5,
+            "p50_us": 381,
+            "p95_us": 425,
+            "median_bytes": 312,
+            "total_bytes": 1552
+          },
+          "load_us": 123185,
+          "logout_us": 329
+        },
+        "process": {
+          "wall_s": 0.52,
+          "user_s": 0.43,
+          "system_s": 0.03,
+          "peak_rss_bytes": 226033664
+        },
+        "separate_restore_run": {
+          "base": {
+            "restore_us": [
+              105079,
+              111026,
+              96927,
+              111949,
+              119405
+            ],
+            "first_edit_us": [
+              18,
+              15,
+              14,
+              11,
+              14
+            ]
+          },
+          "journal": {
+            "restore_us": [
+              117752,
+              132736,
+              104853,
+              129949,
+              115648
+            ],
+            "first_edit_us": [
+              7,
+              6,
+              4,
+              4,
+              10
+            ]
+          }
+        }
+      },
+      {
+        "sdk": "3.14.0",
+        "rows": 100000,
+        "revision": 231,
+        "retained_bytes": 4296161,
+        "metrics": {
+          "snapshot": {
+            "n": 1,
+            "p50_us": 191948,
+            "p95_us": 191948,
+            "median_bytes": 4277922,
+            "total_bytes": 4277922
+          },
+          "status": {
+            "n": 21,
+            "p50_us": 432,
+            "p95_us": 667,
+            "median_bytes": 200,
+            "total_bytes": 4187
+          },
+          "replay32": {
+            "n": 5,
+            "p50_us": 761,
+            "p95_us": 1038,
+            "median_bytes": 1339,
+            "total_bytes": 6695
+          },
+          "burst": {
+            "n": 5,
+            "p50_us": 871,
+            "p95_us": 1165,
+            "median_bytes": 1161,
+            "total_bytes": 5805
+          },
+          "move": {
+            "n": 5,
+            "p50_us": 386,
+            "p95_us": 426,
+            "median_bytes": 312,
+            "total_bytes": 1552
+          },
+          "load_us": 125320,
+          "logout_us": 283
+        },
+        "process": {
+          "wall_s": 0.55,
+          "user_s": 0.47,
+          "system_s": 0.04,
+          "peak_rss_bytes": 225787904
+        },
+        "separate_restore_run": {
+          "base": {
+            "restore_us": [
+              105642,
+              92572,
+              121621,
+              97824,
+              123671
+            ],
+            "first_edit_us": [
+              18,
+              20,
+              16,
+              13,
+              19
+            ]
+          },
+          "journal": {
+            "restore_us": [
+              104455,
+              130033,
+              105681,
+              130715,
+              107290
+            ],
+            "first_edit_us": [
+              5,
+              4,
+              5,
+              10,
+              6
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "after": {
+    "ref": "adf1ea13d02c073967b0d44e769a616618f42719",
+    "runs": [
+      {
+        "sdk": "3.14.0",
+        "rows": 100000,
+        "revision": 231,
+        "retained_bytes": 1620381,
+        "metrics": {
+          "snapshot": {
+            "n": 1,
+            "p50_us": 77898,
+            "p95_us": 77898,
+            "median_bytes": 1602142,
+            "total_bytes": 1602142
+          },
+          "status": {
+            "n": 21,
+            "p50_us": 772,
+            "p95_us": 826,
+            "median_bytes": 200,
+            "total_bytes": 4187
+          },
+          "replay32": {
+            "n": 5,
+            "p50_us": 511,
+            "p95_us": 685,
+            "median_bytes": 1339,
+            "total_bytes": 6695
+          },
+          "burst": {
+            "n": 5,
+            "p50_us": 618,
+            "p95_us": 953,
+            "median_bytes": 1161,
+            "total_bytes": 5805
+          },
+          "move": {
+            "n": 5,
+            "p50_us": 706,
+            "p95_us": 798,
+            "median_bytes": 312,
+            "total_bytes": 1552
+          },
+          "load_us": 39056,
+          "logout_us": 298
+        },
+        "process": {
+          "wall_s": 0.64,
+          "user_s": 0.3,
+          "system_s": 0.03,
+          "peak_rss_bytes": 214351872
+        },
+        "separate_restore_run": {
+          "base": {
+            "restore_us": [
+              32461,
+              43320,
+              37370,
+              28979,
+              32829
+            ],
+            "first_edit_us": [
+              28,
+              18,
+              16,
+              16,
+              14
+            ]
+          },
+          "journal": {
+            "restore_us": [
+              46379,
+              38664,
+              40165,
+              40827,
+              55002
+            ],
+            "first_edit_us": [
+              4,
+              5,
+              4,
+              5,
+              3
+            ]
+          }
+        }
+      },
+      {
+        "sdk": "3.14.0",
+        "rows": 100000,
+        "revision": 231,
+        "retained_bytes": 1620381,
+        "metrics": {
+          "snapshot": {
+            "n": 1,
+            "p50_us": 78580,
+            "p95_us": 78580,
+            "median_bytes": 1602142,
+            "total_bytes": 1602142
+          },
+          "status": {
+            "n": 21,
+            "p50_us": 737,
+            "p95_us": 865,
+            "median_bytes": 200,
+            "total_bytes": 4187
+          },
+          "replay32": {
+            "n": 5,
+            "p50_us": 505,
+            "p95_us": 723,
+            "median_bytes": 1339,
+            "total_bytes": 6695
+          },
+          "burst": {
+            "n": 5,
+            "p50_us": 795,
+            "p95_us": 888,
+            "median_bytes": 1161,
+            "total_bytes": 5805
+          },
+          "move": {
+            "n": 5,
+            "p50_us": 820,
+            "p95_us": 856,
+            "median_bytes": 312,
+            "total_bytes": 1552
+          },
+          "load_us": 39067,
+          "logout_us": 231
+        },
+        "process": {
+          "wall_s": 0.33,
+          "user_s": 0.28,
+          "system_s": 0.02,
+          "peak_rss_bytes": 214335488
+        },
+        "separate_restore_run": {
+          "base": {
+            "restore_us": [
+              32801,
+              42002,
+              38155,
+              30134,
+              33657
+            ],
+            "first_edit_us": [
+              22,
+              23,
+              14,
+              16,
+              13
+            ]
+          },
+          "journal": {
+            "restore_us": [
+              46996,
+              38542,
+              40696,
+              40697,
+              58946
+            ],
+            "first_edit_us": [
+              5,
+              4,
+              4,
+              3,
+              8
+            ]
+          }
+        }
+      },
+      {
+        "sdk": "3.14.0",
+        "rows": 100000,
+        "revision": 231,
+        "retained_bytes": 1620381,
+        "metrics": {
+          "snapshot": {
+            "n": 1,
+            "p50_us": 77901,
+            "p95_us": 77901,
+            "median_bytes": 1602142,
+            "total_bytes": 1602142
+          },
+          "status": {
+            "n": 21,
+            "p50_us": 759,
+            "p95_us": 806,
+            "median_bytes": 200,
+            "total_bytes": 4187
+          },
+          "replay32": {
+            "n": 5,
+            "p50_us": 484,
+            "p95_us": 644,
+            "median_bytes": 1339,
+            "total_bytes": 6695
+          },
+          "burst": {
+            "n": 5,
+            "p50_us": 628,
+            "p95_us": 910,
+            "median_bytes": 1161,
+            "total_bytes": 5805
+          },
+          "move": {
+            "n": 5,
+            "p50_us": 776,
+            "p95_us": 831,
+            "median_bytes": 312,
+            "total_bytes": 1552
+          },
+          "load_us": 40741,
+          "logout_us": 239
+        },
+        "process": {
+          "wall_s": 0.33,
+          "user_s": 0.28,
+          "system_s": 0.02,
+          "peak_rss_bytes": 214237184
+        },
+        "separate_restore_run": {
+          "base": {
+            "restore_us": [
+              32851,
+              36888,
+              37665,
+              39344,
+              34043
+            ],
+            "first_edit_us": [
+              27,
+              24,
+              17,
+              16,
+              17
+            ]
+          },
+          "journal": {
+            "restore_us": [
+              47099,
+              46047,
+              39600,
+              45065,
+              50671
+            ],
+            "first_edit_us": [
+              4,
+              5,
+              6,
+              4,
+              4
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

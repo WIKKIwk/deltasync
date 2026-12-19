@@ -1,5 +1,7 @@
 # Incremental Dart disk cache
 
+These results cover the initial journal implementation. The [subsequent restore benchmark](dart-restore.md) measures the new checkpoint layout against this revision.
+
 A single field update on 100,000 rows took 0.453 ms to persist, down from 180.147 ms. The client wrote 200 bytes instead of 4,277,925 bytes for the median edit. Reopening the cache took 6.794 ms longer after 36 saves.
 
 ## Native AOT on Apple M4 with the Samsung990P volume
