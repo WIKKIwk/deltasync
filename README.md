@@ -12,7 +12,7 @@ The [Flutter widget](examples/flutter/lib/main.dart) uses the same stream. Its [
 
 ## Add the Rust library
 
-The snippets pin the same tested Git commit. Git must have read access to this private repository. For Cargo with Git credential helpers, set `CARGO_NET_GIT_FETCH_WITH_CLI=true`.
+The Rust and Dart snippets pin tested Git commits. Git must have read access to this private repository. For Cargo with Git credential helpers, set `CARGO_NET_GIT_FETCH_WITH_CLI=true`.
 
 ```toml
 [dependencies]
@@ -124,7 +124,7 @@ dependencies:
   deltasync:
     git:
       url: https://github.com/WIKKIwk/deltasync.git
-      ref: 11432ac2ab447ec0826cafe625f487d6d576da61
+      ref: c10298d5ed71a0fec408b13137073b218c9f5637
       path: dart
 ```
 
@@ -136,6 +136,8 @@ final views = parcels.watch(); // Stream<DeltaView> for StreamBuilder
 ```
 
 Keep the client and stream outside widget builds. Read `view.rows` and `view.live`. The first listener connects, later listeners share the socket, and the last cancellation disconnects. Retain the client for a warm RAM view. Call `await parcels.close(clearCache: true)` on logout. Use `onError` for transient diagnostics or `connect` for a custom transport. WebSocket policy close 1008 terminates the view. Other transport failures retry with jitter.
+
+The RAM cache works automatically. Field changes update only the affected rows and their storage pages. Range edits reuse unchanged sections of the order. `view.rows` remains a read-only `List<RowData>`. Read rows by index in a list builder to avoid copying the full list on every update. The [100,000-row Dart benchmark](docs/dart-ram.md) includes replay, order edits and full snapshot costs.
 
 For [native persistence](dart/example/parcels.dart), pass `cache: ViewCache(FileSnapshotStore(directory), scope: scope)` and import `package:deltasync/deltasync_io.dart`. Supply an app-private directory and a stable scope including tenant, user, permissions and filters. Keys also include the endpoint and query except `ticket`. On web, implement `SnapshotStore` with your storage provider. Disk is optional, plaintext, limited to 16 MiB per view and seven days by default. The host owns aggregate eviction. A cached view is display-only until confirmed. Always authorize mutations on the server.
 
