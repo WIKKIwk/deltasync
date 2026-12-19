@@ -13,8 +13,12 @@ axum = ["dep:axum"]
 axum = { version = "0.8", features = ["ws"], optional = true }
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tokio = { version = "1", features = ["sync", "time"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1", features = ["sync", "time", "macros"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+futures-util = { version = "0.3", features = ["sink"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+tokio-tungstenite = "0.29"
