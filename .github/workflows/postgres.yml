@@ -1,0 +1,28 @@
+name: PostgreSQL adapter
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: deltasync
+          POSTGRES_PASSWORD: test-only
+          POSTGRES_DB: deltasync_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U deltasync -d deltasync_test"
+          --health-interval 2s --health-timeout 5s --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --features postgres --test postgres -- --ignored --nocapture
+        env:
+          DELTASYNC_TEST_DATABASE_URL: postgres://deltasync:test-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/deltasync_test

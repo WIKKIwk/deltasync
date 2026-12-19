@@ -1,0 +1,132 @@
+//! Opt-in PostgreSQL source. Pass a trusted, ordered SELECT and bind values
+//! separately. Each row must expose an id (string or integer).
+use crate::InvalidRow;
+use serde_json::Value;
+use sqlx::{Arguments, Encode, Executor, Postgres, Type, postgres::PgArguments};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("use a PostgreSQL notification channel matching [A-Za-z_][A-Za-z0-9_]{{0,62}}")]
+    Channel,
+    #[error("an ordered SELECT is required")]
+    EmptyQuery,
+    #[error(transparent)]
+    Sql(#[from] sqlx::Error),
+    #[error(transparent)]
+    Row(#[from] InvalidRow),
+}
+
+/// A fixed SQL projection and its notification channel. Nothing is installed
+/// in the database at construction time.
+#[derive(Clone)]
+pub struct PgSource {
+    channel: String,
+    sql: String,
+    args: PgArguments,
+}
+
+impl PgSource {
+    pub fn new(channel: &str, select: &str) -> Result<Self, Error> {
+        if channel.is_empty()
+            || channel.len() > 63
+            || !channel
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
+        {
+            return Err(Error::Channel);
+        }
+        let select = select.trim();
+        let select = select.strip_suffix(';').unwrap_or(select).trim();
+        if select.is_empty() {
+            return Err(Error::EmptyQuery);
+        }
+        Ok(Self {
+            channel: channel.into(),
+            sql: format!("SELECT to_jsonb(ds.*) FROM (\n{select}\n) AS ds"),
+            args: PgArguments::default(),
+        })
+    }
+
+    /// Bind a value to the next positional parameter ($1, $2, ...).
+    pub fn bind<'q, T: Encode<'q, Postgres> + Type<Postgres> + Send + 'q>(
+        mut self,
+        value: T,
+    ) -> Result<Self, Error> {
+        self.args.add(value).map_err(sqlx::Error::Encode)?;
+        Ok(self)
+    }
+
+    /// Issue this in the writer's transaction, or use a statement trigger.
+    pub async fn notify<'e>(
+        &self,
+        writer: impl Executor<'e, Database = Postgres>,
+    ) -> Result<(), Error> {
+        sqlx::query("SELECT pg_notify($1, '')")
+            .bind(&self.channel)
+            .execute(writer)
+            .await?;
+        Ok(())
+    }
+
+    /// Load the view once, including the same parameter bindings used on refresh.
+    pub async fn load<'e>(
+        &self,
+        db: impl Executor<'e, Database = Postgres>,
+    ) -> Result<Vec<Value>, Error> {
+        let mut rows = sqlx::query_scalar_with::<_, Value, _>(&self.sql, self.args.clone())
+            .fetch_all(db)
+            .await?;
+        normalize_ids(&mut rows);
+        Ok(rows)
+    }
+}
+
+fn normalize_ids(rows: &mut [Value]) {
+    for row in rows {
+        if let Some(id) = row.get_mut("id").filter(|v| v.is_i64() || v.is_u64()) {
+            *id = Value::String(id.to_string());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Feed;
+    use serde_json::json;
+
+    #[test]
+    fn channel_and_parameters_are_not_interpolated() {
+        for name in ["", "1queue", "x; NOTIFY y", "a.b", &"a".repeat(64)] {
+            assert!(matches!(
+                PgSource::new(name, "SELECT 1"),
+                Err(Error::Channel)
+            ));
+        }
+        assert!(matches!(
+            PgSource::new("queue", " ; "),
+            Err(Error::EmptyQuery)
+        ));
+        let src = PgSource::new("tenant_42", "SELECT $1::text AS id; ")
+            .unwrap()
+            .bind("a'bc")
+            .unwrap();
+        assert!(!src.sql.contains("a'bc"));
+        assert_eq!(src.args.len(), 1);
+    }
+
+    #[test]
+    fn bigint_ids_survive_dart_and_collisions_are_rejected() {
+        let mut rows = vec![json!({"id":9223372036854775807_i64}), json!({"id":"xyz"})];
+        normalize_ids(&mut rows);
+        assert_eq!(rows[0]["id"], "9223372036854775807");
+        assert_eq!(rows[1]["id"], "xyz");
+        let feed = Feed::new(rows).unwrap();
+        let before = feed.sync(None);
+        let mut collision = vec![json!({"id":"1"}), json!({"id":1})];
+        normalize_ids(&mut collision);
+        assert_eq!(feed.publish(collision), Err(InvalidRow(1)));
+        assert_eq!(feed.sync(None).cursor, before.cursor);
+    }
+}
