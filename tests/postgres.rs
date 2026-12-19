@@ -563,3 +563,170 @@ async fn keyed_manual_hints_detect_empty_projections_and_refill_by_native_id() {
             .unwrap();
     }
 }
+
+#[cfg(feature = "axum")]
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn keyed_trigger_preserves_uuid_and_escaped_text_renames_to_websocket() {
+    use common::{connect, read};
+    let pool = database().await;
+    let schema = format!("typed_{}", rand::random::<u64>());
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (ty, [old, second, replacement]) in [
+        (
+            "uuid",
+            [
+                "90000000-0000-0000-0000-000000000001",
+                "a0000000-0000-0000-0000-000000000002",
+                "b0000000-0000-0000-0000-000000000003",
+            ],
+        ),
+        ("text", ["[1,2]", "a\"\\\n'🧵", "o‘zbek"]),
+    ] {
+        let table = format!("{schema}.queue");
+        sqlx::query(&format!(
+            "CREATE TABLE {table}(id {ty} PRIMARY KEY, priority int NOT NULL)"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let source = PgSource::keyed(
+            &schema,
+            &format!("SELECT id, priority FROM {table}"),
+            "priority",
+            Some(2),
+        )
+        .unwrap();
+        source
+            .install_trigger(&pool, &schema, "queue")
+            .await
+            .unwrap();
+        let mut monitor = PgListener::connect_with(&pool).await.unwrap();
+        monitor.listen(&schema).await.unwrap();
+        let feed = source.start(&pool).await.unwrap();
+        let mut ws = connect(
+            axum::Router::new().route("/queue", feed.route()),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(read(&mut ws).await["rows"], json!([]));
+        for id in [second, old] {
+            sqlx::query(&format!("INSERT INTO {table} VALUES ($1::{ty}, 1)"))
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let event = timeout(Duration::from_secs(3), monitor.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(event.payload()).unwrap(),
+                json!(id)
+            );
+            let frame = read(&mut ws).await;
+            assert_eq!(frame["changes"][0]["add"][id]["id"], id);
+        }
+        sqlx::query(&format!("UPDATE {table} SET id=$2::{ty} WHERE id=$1::{ty}"))
+            .bind(old)
+            .bind(replacement)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let event = timeout(Duration::from_secs(3), monitor.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(event.payload()).unwrap(),
+            json!([old, replacement])
+        );
+        let frame = read(&mut ws).await;
+        assert_eq!(frame["changes"][0]["remove"], json!([old]));
+        assert_eq!(frame["changes"][0]["order"], json!([second, replacement]));
+        assert_eq!(
+            serde_json::from_str::<Value>(&feed.sync(None).text).unwrap()["rows"],
+            json!(source.load(&pool).await.unwrap())
+        );
+        sqlx::query(&format!("DELETE FROM {table} WHERE id=$1::{ty}"))
+            .bind(second)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let event = timeout(Duration::from_secs(3), monitor.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(event.payload()).unwrap(),
+            json!(second)
+        );
+        assert_eq!(read(&mut ws).await["changes"][0]["remove"], json!([second]));
+        drop(ws);
+        drop(feed);
+        drop(monitor);
+        sqlx::query(&format!("DROP TABLE {table}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn oversized_escaped_id_requests_a_snapshot_without_aborting_the_write() {
+    let pool = database().await;
+    let schema = format!("long_{}", rand::random::<u64>());
+    sqlx::raw_sql(&format!(
+        "CREATE SCHEMA {schema}; CREATE TABLE {schema}.queue(id text PRIMARY KEY)"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let src = PgSource::keyed(
+        &schema,
+        &format!("SELECT id FROM {schema}.queue"),
+        "id",
+        None,
+    )
+    .unwrap();
+    src.install_trigger(&pool, &schema, "queue").await.unwrap();
+    let mut monitor = PgListener::connect_with(&pool).await.unwrap();
+    monitor.listen(&schema).await.unwrap();
+    let feed = src.start(&pool).await.unwrap();
+    let mut changed = feed.subscribe();
+    let long = "\u{1}".repeat(1400);
+    sqlx::query(&format!("INSERT INTO {schema}.queue VALUES ($1)"))
+        .bind(&long)
+        .execute(&pool)
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(4), changed.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&feed.sync(None).text).unwrap()["rows"][0]["id"],
+        long
+    );
+    src.notify_id(&pool, &long).await.unwrap();
+    for _ in 0..2 {
+        let event = timeout(Duration::from_secs(3), monitor.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(event.payload().is_empty());
+    }
+    drop(feed);
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}

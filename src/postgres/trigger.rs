@@ -10,7 +10,7 @@ pub(super) fn quote(name: &str) -> Result<String, Error> {
 
 impl PgSource {
     /// Generate PostgreSQL 14+ migration SQL. A keyed trigger sends only
-    /// integer keys and requires the table's id to match the projection id.
+    /// keys and requires the table's id to match the projection id.
     pub fn trigger_sql(&self, schema: &str, table: &str) -> Result<String, Error> {
         let schema = quote(schema)?;
         let table = quote(table)?;
@@ -31,13 +31,17 @@ BEGIN
   IF TG_OP = 'TRUNCATE' THEN
     payload := '';
   ELSIF TG_OP = 'DELETE' THEN
-    payload := OLD.id::text;
+    payload := pg_catalog.to_json(OLD.id)::text;
   ELSIF TG_OP = 'INSERT' THEN
-    payload := NEW.id::text;
-  ELSIF OLD.id IS DISTINCT FROM NEW.id THEN
+    payload := pg_catalog.to_json(NEW.id)::text;
+  ELSIF OLD.id::text COLLATE "C" IS DISTINCT FROM NEW.id::text COLLATE "C" THEN
     payload := pg_catalog.json_build_array(OLD.id, NEW.id)::text;
   ELSE
-    payload := NEW.id::text;
+    payload := pg_catalog.to_json(NEW.id)::text;
+  END IF;
+  -- NOTIFY must stay under 8000 bytes, including JSON escapes.
+  IF pg_catalog.octet_length(payload) >= 8000 THEN
+    payload := '';
   END IF;
   PERFORM pg_catalog.pg_notify(TG_ARGV[0], COALESCE(payload, ''));
   RETURN NULL;
