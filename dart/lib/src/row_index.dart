@@ -6,9 +6,25 @@ part of 'view.dart';
 class _SnapshotBuilder {
   final _index = _RowIndex();
   final _keys = <_Key>[];
+  late List<Object?> _leaf;
 
   void add(String id, RowData row) {
-    _keys.add(_index._allocate(id, row));
+    final slot = _keys.length;
+    final offset = slot & _mask;
+    // Dense snapshot slots are private until finish(). Descend only when
+    // starting a new leaf. Published updates still use copy-on-write.
+    if (offset == 0) {
+      _index._grow(slot);
+      var page = _index._slots;
+      while (page.shift != 0) {
+        final i = (slot >>> page.shift) & _mask;
+        page = (page.items[i] ??= _Slots(_index._owner, page.shift - _bits))
+            as _Slots;
+      }
+      _leaf = page.items;
+    }
+    _leaf[offset] = row;
+    _keys.add(_Key(id, slot));
   }
 
   _Rows finish() {
@@ -22,10 +38,7 @@ class _SnapshotBuilder {
     final pages = List<_Page?>.filled(width, null);
     for (final key in _keys) {
       final i = key.id.hashCode & (width - 1);
-      final bucket = (pages[i] ??= _Bucket(_index._owner)) as _Bucket;
-      final before = bucket.rows.length;
-      bucket.rows[key.id] = key;
-      _require(bucket.rows.length != before);
+      pages[i] = _seed(pages[i], _index._owner, key);
     }
     // Traversal consumes low hash bits first. Fold the high bits first,
     // reusing the front of the leaf array for each set of parent pages.
@@ -41,6 +54,7 @@ class _SnapshotBuilder {
     }
     _index
       .._root = pages.first
+      .._next = count
       ..length = count;
     return _Rows(_Order.from(_keys), _index);
   }
@@ -71,6 +85,7 @@ class _RowIndex {
       page = page.children[hash & _mask];
       hash = hash >>> _bits;
     }
+    if (page is _SmallBucket) return page.lookup(id);
     return (page as _Bucket?)?.rows[id];
   }
 
@@ -85,12 +100,16 @@ class _RowIndex {
     return entry;
   }
 
-  _Key _allocate(String id, RowData row) {
-    final slot = _free?.slot ?? _next++;
-    _free = _free?.next;
+  void _grow(int slot) {
     if (slot == _slots.capacity) {
       _slots = _Slots(_owner, _slots.shift + _bits)..items[0] = _slots;
     }
+  }
+
+  _Key _allocate(String id, RowData row) {
+    final slot = _free?.slot ?? _next++;
+    _free = _free?.next;
+    _grow(slot);
     final entry = _Key(id, slot);
     update(entry, row);
     return entry;
@@ -125,11 +144,12 @@ class _RowIndex {
       return branch;
     }
 
-    final bucket = page == null
-        ? _Bucket(_owner)
-        : page.owner == _owner
-            ? page as _Bucket
-            : _Bucket.copy(_owner, page as _Bucket);
+    final bucket = switch (page) {
+      null => _Bucket(_owner),
+      _SmallBucket() => page.expand(_owner),
+      _Bucket() => page.owner == _owner ? page : _Bucket.copy(_owner, page),
+      _Branch() => throw StateError('Expected leaf'),
+    };
     final rows = bucket.rows;
     if (value == null) {
       rows.remove(id);
@@ -158,6 +178,48 @@ const _mask = _width - 1;
 sealed class _Page {
   final Object owner;
   _Page(this.owner);
+}
+
+// A large snapshot normally has only a few IDs at each leaf. Build short
+// immutable lists directly. Bound lookups and promote to a map on overflow
+// or the first membership edit. Updating a field never expands the leaf.
+class _SmallBucket extends _Page {
+  final _Key key;
+  final _SmallBucket? next;
+  _SmallBucket(super.owner, this.key, this.next);
+
+  _Key? lookup(String id) {
+    for (_SmallBucket? item = this; item != null; item = item.next) {
+      if (item.key.id == id) return item.key;
+    }
+    return null;
+  }
+
+  _Bucket expand(Object owner) {
+    final bucket = _Bucket(owner);
+    for (_SmallBucket? item = this; item != null; item = item.next) {
+      bucket.rows[item.key.id] = item.key;
+    }
+    return bucket;
+  }
+}
+
+_Page _seed(_Page? page, Object owner, _Key key) {
+  if (page == null) return _SmallBucket(owner, key, null);
+  if (page is _SmallBucket) {
+    var count = 0;
+    for (_SmallBucket? item = page; item != null; item = item.next) {
+      _require(item.key.id != key.id);
+      count++;
+    }
+    if (count < 8) return _SmallBucket(owner, key, page);
+    page = page.expand(owner);
+  }
+  final bucket = page as _Bucket;
+  final before = bucket.rows.length;
+  bucket.rows[key.id] = key;
+  _require(bucket.rows.length != before);
+  return bucket;
 }
 
 class _Bucket extends _Page {

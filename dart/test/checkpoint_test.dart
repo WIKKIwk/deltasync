@@ -10,6 +10,52 @@ DeltaView snapshot(List<RowData> rows) =>
     DeltaView.decode(jsonEncode({'v': 1, 'cursor': cursor, 'rows': rows}));
 
 void main() {
+  test('small and expanded buckets distinguish IDs and preserve old snapshots',
+      () {
+    // Choose keys sharing the first radix branch on both the VM and web.
+    final groups = <int, List<String>>{};
+    for (var i = 0; i < 2048; i++) {
+      final id = 'item-$i';
+      (groups[id.hashCode & 31] ??= []).add(id);
+    }
+    final colliding = groups.values.firstWhere((g) => g.length >= 10);
+    final others =
+        groups.values.where((g) => g != colliding).expand((g) => g).take(65);
+    for (final count in [1, 8, 9, 10]) {
+      final ids = [...colliding.take(count), ...others];
+      final rows = [
+        for (final id in ids) {'id': id}
+      ];
+      expect(() => snapshot([...rows, rows.first]), throwsFormatException);
+      final base = decodeCheckpoint(encodeCheckpoint(snapshot(rows)));
+      final order = [...ids.skip(1), 'added'];
+      final next = DeltaView.decode(
+          jsonEncode({
+            'v': 1,
+            'base': 6,
+            'cursor': {...cursor, 'rev': 7},
+            'changes': [
+              {
+                'remove': [ids.first],
+                'set': {
+                  for (final id in ids.skip(1)) id: {'seen': id}
+                },
+                'add': {
+                  'added': {'id': 'added'}
+                },
+                'order': order,
+              }
+            ]
+          }),
+          previous: base);
+      expect(next.rows.map((r) => r['id']), orderedEquals(order));
+      expect(next.rows.take(ids.length - 1).map((r) => r['seen']),
+          orderedEquals(ids.skip(1)));
+      expect(base.rows, rows);
+      expect(next.rows.last.containsKey('seen'), isFalse);
+    }
+  });
+
   test('bulk indexes support lookup, growth and slot reuse across radix levels',
       () {
     for (final size in [32, 64, 65, 2048, 2049, 65537]) {
