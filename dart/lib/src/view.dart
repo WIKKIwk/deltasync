@@ -1,7 +1,9 @@
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:math' show max;
 import 'sequence.dart';
 
+part 'order.dart';
 part 'row_index.dart';
 
 typedef RowData = Map<String, dynamic>;
@@ -81,7 +83,7 @@ class DeltaView {
         }
         ids.add(index.add(id, _freeze(row) as RowData));
       }
-      return DeltaView._(_Rows(ids, index), nextCursor, true);
+      return DeltaView._(_Rows(_Order.from(ids), index), nextCursor, true);
     }
     final changes = frame['changes'];
     if (previous == null ||
@@ -152,23 +154,20 @@ class DeltaView {
         }
         byId.update(key, UnmodifiableMapView(row));
       }
-      final List<String> order;
       if (change.containsKey('edit')) {
         _require(!change.containsKey('order'));
-        order = applySequenceEdit(
-            ids.map((key) => key.id).toList(), change['edit']);
+        ids = ids.edit(change['edit'], byId, removed, added);
       } else if (change.containsKey('order')) {
-        order = _ids(change['order']);
+        final order = _ids(change['order']);
+        _require(order.length == byId.length &&
+            order.toSet().length == order.length);
+        ids = _Order.from([
+          for (final id in order)
+            byId.key(id) ?? (throw const FormatException('Unknown row'))
+        ]);
       } else {
         _require(removed.isEmpty && added.isEmpty);
-        continue;
       }
-      _require(
-          order.length == byId.length && order.toSet().length == order.length);
-      ids = [
-        for (final id in order)
-          byId.key(id) ?? (throw const FormatException('Unknown row'))
-      ];
     }
     return DeltaView._(_Rows(ids, byId), nextCursor, true);
   }

@@ -1,93 +1,119 @@
 import 'dart:convert';
 
-// FNV-1a 64 uses two 32-bit limbs so the VM and Dart web compute the same
-// fingerprint without BigInt allocations or JavaScript integer truncation.
-String sequenceFingerprint(List<String> values) {
-  var high = 0xcbf29ce4;
-  var low = 0x84222325;
-  void byte(int value) {
-    low = (low ^ value).toUnsigned(32);
-    final product = low * 0x1b3;
-    high =
-        (high * 0x1b3 + (product ~/ 0x100000000) + (low & 0x00ffffff) * 0x100)
-            .toUnsigned(32);
-    low = product.toUnsigned(32);
+// Two 32-bit limbs keep the v1 FNV-1a fingerprint identical on VM and web.
+class Fingerprint {
+  int _high = 0xcbf29ce4;
+  int _low = 0x84222325;
+
+  (int, int) get state => (_high, _low);
+  set state((int, int) value) {
+    _high = value.$1;
+    _low = value.$2;
   }
 
-  for (final value in values) {
-    for (final value in utf8.encode(value)) {
-      byte(value);
-    }
-    byte(0xff);
+  void _byte(int value) {
+    _low = (_low ^ value).toUnsigned(32);
+    final product = _low * 0x1b3;
+    _high =
+        (_high * 0x1b3 + (product ~/ 0x100000000) + (_low & 0x00ffffff) * 0x100)
+            .toUnsigned(32);
+    _low = product.toUnsigned(32);
   }
-  return high.toRadixString(16).padLeft(8, '0') +
-      low.toRadixString(16).padLeft(8, '0');
+
+  void add(String value) {
+    for (var i = 0; i < value.length; i++) {
+      final c = value.codeUnitAt(i);
+      if (c < 128) {
+        _byte(c);
+      } else {
+        for (final b in utf8.encode(value.substring(i))) {
+          _byte(b);
+        }
+        break;
+      }
+    }
+    _byte(0xff);
+  }
+
+  String get hex =>
+      _high.toRadixString(16).padLeft(8, '0') +
+      _low.toRadixString(16).padLeft(8, '0');
 }
 
-List<String> applySequenceEdit(List<String> before, Object? raw) {
+String sequenceFingerprint(List<String> values) {
+  final hash = Fingerprint();
+  for (final value in values) {
+    hash.add(value);
+  }
+  return hash.hex;
+}
+
+// Parse the wire format once. Callers can splice immutable subtrees or
+// materialize a plain list. Validate sizes before accessing any range.
+String readSequenceEdit(
+    Object? raw,
+    int oldLength,
+    String baseHash,
+    void Function(int start, int count) copy,
+    void Function(List<String>) insert) {
   if (raw is! Map ||
       raw['base_len'] is! int ||
-      raw['base_len'] != before.length ||
-      raw['base_hash'] != sequenceFingerprint(before) ||
+      raw['base_len'] != oldLength ||
+      raw['base_hash'] != baseHash ||
       raw['len'] is! int ||
       (raw['len'] as int) < 0 ||
       raw['hash'] is! String ||
-      !RegExp(r'^[0-9a-f]{16}$').hasMatch(raw['hash'] as String) ||
-      raw['ops'] is! List ||
-      before.toSet().length != before.length) {
+      raw['ops'] is! List) {
     throw const FormatException('invalid sequence edit baseline');
   }
-  final result = <String>[];
-  final seen = <String>{};
-  final length = raw['len'] as int;
-  void add(String id) {
-    if (id.isEmpty || result.length >= length || !seen.add(id)) {
-      throw const FormatException('invalid sequence edit identity');
-    }
-    result.add(id);
-  }
-
-  for (final rawOp in raw['ops'] as List) {
-    if (rawOp is! List || rawOp.isEmpty || rawOp[0] is! int) {
+  var remaining = raw['len'] as int;
+  for (final op in raw['ops'] as List) {
+    if (op is! List || op.isEmpty || op[0] is! int) {
       throw const FormatException('invalid sequence edit operation');
     }
-    if (rawOp[0] == 0 &&
-        rawOp.length == 3 &&
-        rawOp[1] is int &&
-        rawOp[2] is int) {
-      final start = rawOp[1] as int;
-      final count = rawOp[2] as int;
+    if (op[0] == 0 && op.length == 3 && op[1] is int && op[2] is int) {
+      final start = op[1] as int;
+      final count = op[2] as int;
       if (start < 0 ||
           count <= 0 ||
-          start > before.length ||
-          count > before.length - start ||
-          count > length - result.length) {
+          count > oldLength - start ||
+          count > remaining) {
         throw const FormatException('sequence edit range out of bounds');
       }
-      for (var i = start; i < start + count; i++) {
-        add(before[i]);
-      }
-    } else if (rawOp[0] == 1 && rawOp.length == 2 && rawOp[1] is List) {
-      final inserted = _strings(rawOp[1]);
-      if (inserted.isEmpty || inserted.length > length - result.length) {
+      remaining -= count;
+      copy(start, count);
+    } else if (op[0] == 1 && op.length == 2 && op[1] is List) {
+      final ids = op[1] as List;
+      if (ids.isEmpty ||
+          ids.length > remaining ||
+          ids.any((v) => v is! String || v.isEmpty)) {
         throw const FormatException('invalid sequence edit insertion');
       }
-      for (final id in inserted) {
-        add(id);
-      }
+      remaining -= ids.length;
+      insert(ids.cast<String>());
     } else {
       throw const FormatException('unknown sequence edit operation');
     }
   }
-  if (result.length != length || raw['hash'] != sequenceFingerprint(result)) {
+  if (remaining != 0) throw const FormatException('sequence length mismatch');
+  return raw['hash'] as String;
+}
+
+List<String> applySequenceEdit(List<String> before, Object? raw) {
+  if (before.toSet().length != before.length) {
+    throw const FormatException('duplicate IDs in baseline');
+  }
+  final result = <String>[];
+  final hash = readSequenceEdit(
+      raw,
+      before.length,
+      sequenceFingerprint(before),
+      (start, count) => result.addAll(before.getRange(start, start + count)),
+      result.addAll);
+  if (result.contains('') ||
+      result.toSet().length != result.length ||
+      sequenceFingerprint(result) != hash) {
     throw const FormatException('sequence edit result mismatch');
   }
   return result;
-}
-
-List<String> _strings(Object? raw) {
-  if (raw is! List || raw.any((value) => value is! String || value.isEmpty)) {
-    throw const FormatException('sequence string list required');
-  }
-  return raw.cast<String>();
 }

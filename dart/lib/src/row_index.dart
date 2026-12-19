@@ -172,7 +172,7 @@ class _Slots {
 
 // Indexed access stays lazy. A previous DeltaView retains its own root.
 class _Rows extends ListBase<RowData> {
-  final List<_Key> ids;
+  final _Order ids;
   final _RowIndex index;
   late final List<RowData> readOnly = UnmodifiableListView(this);
   _Rows(this.ids, this.index);

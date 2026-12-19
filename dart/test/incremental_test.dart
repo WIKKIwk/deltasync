@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 import 'package:deltasync/deltasync.dart';
+import 'package:deltasync/src/sequence.dart';
 import 'package:test/test.dart';
 
 const epoch = [1, 2, 3, 4];
@@ -18,7 +19,173 @@ DeltaView apply(DeltaView view, List<RowData> changes) => DeltaView.decode(
     }),
     previous: view);
 
+RowData edit(List<String> base, List<String> after, List<List<Object>> ops) => {
+      'base_len': base.length,
+      'base_hash': sequenceFingerprint(base),
+      'len': after.length,
+      'hash': sequenceFingerprint(after),
+      'ops': ops,
+    };
+
 void main() {
+  test('copy ranges and literals preserve exact IDs across page boundaries',
+      () {
+    final random = Random(92);
+    var ids = List.generate(2051, (i) => 'ўзбек-$i');
+    final initial = snapshot([
+      for (final id in ids) {'id': id}
+    ]);
+    var view = initial;
+    final held = <(DeltaView, List<String>)>[];
+    for (var i = 0; i < 400; i++) {
+      final a = random.nextInt(ids.length);
+      final b = a + 1 + random.nextInt(ids.length - a);
+      final c = b + random.nextInt(ids.length - b + 1);
+      final replace = i % 3 == 0;
+      final next = [
+        ...ids.take(a),
+        ...ids.getRange(b, c),
+        if (replace) '🧵-$i' else ids[a],
+        ...ids.getRange(a + 1, b),
+        ...ids.skip(c),
+      ];
+      final ops = <List<Object>>[
+        if (a > 0) [0, 0, a],
+        if (b < c) [0, b, c - b],
+        if (replace)
+          [
+            1,
+            ['🧵-$i']
+          ]
+        else
+          [0, a, 1],
+        if (a + 1 < b) [0, a + 1, b - a - 1],
+        if (c < ids.length) [0, c, ids.length - c],
+      ];
+      final change = {
+        if (replace)
+          'add': {
+            '🧵-$i': {'id': '🧵-$i'}
+          },
+        if (replace) 'remove': [ids[a]],
+        'edit': edit(ids, next, ops),
+      };
+      view = apply(view, [
+        change,
+        {
+          'set': {
+            next[a]: {'v': i}
+          }
+        }
+      ]);
+      expect(view.rows[a]['v'], i);
+      expect(view.rows.map((r) => r['id']), next);
+      ids = next;
+      if (i % 50 == 0) held.add((view, ids));
+    }
+    for (final (old, expected) in held) {
+      expect(old.rows.map((r) => r['id']), expected);
+      final rotated = [expected.last, ...expected.take(expected.length - 1)];
+      final fork = apply(old, [
+        {
+          'edit': edit(expected, rotated, [
+            [0, expected.length - 1, 1],
+            [0, 0, expected.length - 1]
+          ])
+        }
+      ]);
+      expect(fork.rows.map((r) => r['id']), rotated);
+    }
+  });
+
+  test(
+      'reject overlapping ranges, omitted survivors and corrupt hashes atomically',
+      () {
+    const ids = ['A', 'B', 'C'];
+    final base = snapshot([
+      for (final id in ids) {'id': id}
+    ]);
+    final valid = edit(ids, [
+      'B',
+      'C',
+      'A'
+    ], [
+      [0, 1, 2],
+      [
+        1,
+        ['A']
+      ]
+    ]);
+    final removed = edit(ids, [
+      'B',
+      'C'
+    ], [
+      [0, 1, 2]
+    ]);
+    final before = base.encode();
+    for (final bad in <RowData>[
+      {
+        'edit': edit(ids, [
+          'A',
+          'B',
+          'B'
+        ], [
+          [0, 0, 2],
+          [0, 1, 1]
+        ])
+      },
+      {
+        'edit': edit(ids, [
+          'B',
+          'C',
+          'B'
+        ], [
+          [0, 1, 2],
+          [
+            1,
+            ['B']
+          ]
+        ])
+      },
+      {
+        'edit': removed,
+        'remove': ['C']
+      },
+      {
+        'edit': {...valid, 'hash': '0000000000000000'}
+      },
+      {
+        'edit': {...valid, 'base_hash': '0000000000000000'}
+      },
+      {'edit': valid, 'order': ids},
+    ]) {
+      expect(() => apply(base, [bad]), throwsFormatException);
+      expect(base.encode(), before);
+      expect(
+          apply(base, [
+            {'edit': valid}
+          ]).rows.last,
+          same(base.rows.first));
+    }
+    final empty = apply(base, [
+      {'remove': ids, 'edit': edit(ids, [], [])}
+    ]);
+    final back = apply(empty, [
+      {
+        'add': {
+          for (final id in ids) id: {'id': id}
+        },
+        'edit': edit(
+            [],
+            ids,
+            [
+              [1, ids]
+            ])
+      }
+    ]);
+    expect(back.rows, base.rows);
+  });
+
   test('slot growth, removal, reuse and reset preserve held snapshots', () {
     final initial = snapshot(List.generate(
         32,
