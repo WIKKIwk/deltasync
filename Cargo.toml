@@ -22,3 +22,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 tokio-tungstenite = "0.29"
+
+[[example]]
+name = "parcels"
+required-features = ["axum"]

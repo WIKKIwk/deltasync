@@ -1,0 +1,13 @@
+name: parcel_queue
+publish_to: none
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.13.0
+  deltasync:
+    path: ../../dart
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
