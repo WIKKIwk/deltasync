@@ -1,7 +1,7 @@
 use super::{Error, PgSource};
 use crate::{Cursor, Feed, Frame, Retention};
 use sqlx::{PgPool, postgres::PgListener};
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use tokio::{
     sync::watch,
     task::JoinHandle,
@@ -32,6 +32,19 @@ pub struct PgFeed {
     feed: Feed,
     status: watch::Receiver<Status>,
     _task: Arc<ListenerTask>,
+}
+
+// Empty and unknown payloads invalidate the whole view, even in a mixed batch.
+fn collect_ids(payload: &str, ids: &mut BTreeSet<i64>) -> bool {
+    if let Ok(id) = payload.parse::<i64>() {
+        ids.insert(id);
+        true
+    } else if let Ok(pair) = serde_json::from_str::<[i64; 2]>(payload) {
+        ids.extend(pair);
+        true
+    } else {
+        false
+    }
 }
 
 impl PgSource {
@@ -81,20 +94,29 @@ impl PgSource {
         loop {
             // NOTIFY payloads are hints only. Bound both time and count so
             // continuous writes cannot postpone publication indefinitely.
-            listener.try_recv().await?.ok_or(Error::Disconnected)?;
+            let first = listener.try_recv().await?.ok_or(Error::Disconnected)?;
+            let mut ids = BTreeSet::new();
+            let mut keyed = self.order.is_some() && collect_ids(first.payload(), &mut ids);
             let deadline = Instant::now() + BATCH_WINDOW;
             for _ in 1..128 {
                 match timeout_at(deadline, listener.try_recv()).await {
                     Err(_) => break,
                     Ok(event) => {
-                        event?.ok_or(Error::Disconnected)?;
+                        let event = event?.ok_or(Error::Disconnected)?;
+                        keyed = keyed && collect_ids(event.payload(), &mut ids);
                     }
                 }
             }
-            let rows = timeout(READ_TIMEOUT, self.load(&mut listener))
-                .await
-                .map_err(|_| Error::Timeout)??;
-            feed.publish(rows)?;
+            timeout(READ_TIMEOUT, async {
+                if let Some(order) = self.order.as_ref().filter(|_| keyed) {
+                    order.refresh(self, &mut listener, feed, &ids).await
+                } else {
+                    feed.publish(self.load(&mut listener).await?)?;
+                    Ok::<_, Error>(())
+                }
+            })
+            .await
+            .map_err(|_| Error::Timeout)??;
         }
     }
 

@@ -80,30 +80,44 @@ impl View {
         }
         Ok(Self { ids, rows })
     }
+    fn row_change(&self, change: &mut Value, id: &str, row: &Value) {
+        let Some(old) = self.rows.get(id) else {
+            change["add"][id] = row.clone();
+            return;
+        };
+        if old == row {
+            return;
+        }
+        for (field, value) in row.as_object().unwrap() {
+            if old.get(field) != Some(value) {
+                change["set"][id][field] = value.clone()
+            }
+        }
+        let removed: Vec<_> = old
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|k| row.get(*k).is_none())
+            .collect();
+        if !removed.is_empty() {
+            change["unset"][id] = json!(removed)
+        }
+    }
+
+    fn order_change(&self, change: &mut Value, ids: &[String]) {
+        if self.ids != ids {
+            if let Some(edit) = sequence::sequence_edit(&self.ids, ids) {
+                change["edit"] = edit;
+            } else {
+                change["order"] = json!(ids);
+            }
+        }
+    }
+
     fn change(&self, next: &Self) -> Box<RawValue> {
         let mut change = json!({});
         for (id, row) in &next.rows {
-            let Some(old) = self.rows.get(id) else {
-                change["add"][id] = row.clone();
-                continue;
-            };
-            if old == row {
-                continue;
-            }
-            for (field, value) in row.as_object().unwrap() {
-                if old.get(field) != Some(value) {
-                    change["set"][id][field] = value.clone()
-                }
-            }
-            let removed: Vec<_> = old
-                .as_object()
-                .unwrap()
-                .keys()
-                .filter(|k| row.get(*k).is_none())
-                .collect();
-            if !removed.is_empty() {
-                change["unset"][id] = json!(removed)
-            }
+            self.row_change(&mut change, id, row);
         }
         let removed: Vec<_> = self
             .ids
@@ -113,13 +127,7 @@ impl View {
         if !removed.is_empty() {
             change["remove"] = json!(removed)
         }
-        if self.ids != next.ids {
-            if let Some(edit) = sequence::sequence_edit(&self.ids, &next.ids) {
-                change["edit"] = edit;
-            } else {
-                change["order"] = json!(next.ids);
-            }
-        }
+        self.order_change(&mut change, &next.ids);
         to_raw_value(&change).unwrap()
     }
 }
@@ -196,6 +204,10 @@ impl Feed {
         }
         let change = state.view.change(&next);
         state.view = next;
+        Ok(self.record(&mut state, change))
+    }
+
+    fn record(&self, state: &mut State, change: Box<RawValue>) -> Cursor {
         state.snapshot = None;
         state.cursor.rev += 1;
         let cursor = state.cursor;
@@ -207,7 +219,7 @@ impl Feed {
         });
         state.trim();
         self.updates.send_replace(cursor);
-        Ok(cursor)
+        cursor
     }
 
     /// Subscribe before taking the first frame. Coalesced notifications are

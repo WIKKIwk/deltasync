@@ -1,7 +1,7 @@
 use super::{Error, PgSource};
 use sqlx::PgPool;
 
-fn quote(name: &str) -> Result<String, Error> {
+pub(super) fn quote(name: &str) -> Result<String, Error> {
     if name.trim().is_empty() || name.len() > 63 || name.contains('\0') {
         return Err(Error::Identifier);
     }

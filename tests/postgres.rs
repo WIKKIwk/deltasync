@@ -252,3 +252,93 @@ async fn statement_trigger_to_websocket_tracks_an_ordered_window() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn keyed_refresh_skips_untouched_rows_and_refills_only_missing_slots() {
+    let pool = database().await;
+    let table = format!("keys_{}", rand::random::<u64>());
+    sqlx::raw_sql(&format!(
+        "CREATE TABLE {table}(id bigint PRIMARY KEY, priority int, tenant int, divisor int);
+        INSERT INTO {table} VALUES (1,1,1,1),(2,2,1,1),(3,3,1,1),(4,4,1,1),(5,0,2,1)"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let source = PgSource::keyed(
+        &table,
+        &format!("SELECT id, priority, 10/divisor AS val FROM {table} WHERE tenant=$1"),
+        "priority",
+        Some(2),
+    )
+    .unwrap()
+    .bind(1i32)
+    .unwrap();
+    let feed = source.start(&pool).await.unwrap();
+    let mut updates = feed.subscribe();
+    let rows = || serde_json::from_str::<Value>(&feed.sync(None).text).unwrap()["rows"].clone();
+    assert_eq!(
+        rows(),
+        json!([{"id":"1","priority":1,"val":10},{"id":"2","priority":2,"val":10}])
+    );
+
+    // An accidental full refresh now fails on row 1. A refill past one
+    // replacement would also evaluate row 4 and fail.
+    sqlx::query(&format!("UPDATE {table} SET divisor=0 WHERE id IN (1,4)"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(source.load(&pool).await.is_err());
+    for (statement, expected) in [
+        (
+            "UPDATE {table} SET divisor=2 WHERE id=2",
+            json!({"id":"2","priority":2,"val":5}),
+        ),
+        (
+            "UPDATE {table} SET priority=8 WHERE id=2",
+            json!({"id":"3","priority":3,"val":10}),
+        ),
+        (
+            "UPDATE {table} SET priority=2 WHERE id=2",
+            json!({"id":"2","priority":2,"val":5}),
+        ),
+        (
+            "UPDATE {table} SET tenant=2 WHERE id=2",
+            json!({"id":"3","priority":3,"val":10}),
+        ),
+    ] {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(&statement.replace("{table}", &table))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        source.notify_id(&mut *tx, 2).await.unwrap();
+        source.notify_id(&mut *tx, 5).await.unwrap();
+        tx.commit().await.unwrap();
+        timeout(Duration::from_secs(4), updates.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rows()[0]["id"], "1");
+        assert_eq!(rows()[1], expected);
+    }
+    // An explicit full invalidation must override keyed hints.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(&format!("UPDATE {table} SET divisor=5 WHERE id IN (1,4)"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    source.notify_id(&mut *tx, 2).await.unwrap();
+    source.notify(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    timeout(Duration::from_secs(4), updates.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rows()[0]["val"], 2);
+    drop(feed);
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}

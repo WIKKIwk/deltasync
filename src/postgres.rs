@@ -1,5 +1,6 @@
 //! Opt-in PostgreSQL source. Pass a trusted, ordered SELECT and bind values
 //! separately. Each row must expose an id (string or integer).
+mod keyed;
 mod live;
 mod trigger;
 use crate::InvalidRow;
@@ -15,6 +16,10 @@ pub enum Error {
     EmptyQuery,
     #[error("expected separate, nonempty PostgreSQL schema and table names of at most 63 bytes")]
     Identifier,
+    #[error("keyed projections require integer id and integer {0}")]
+    Key(String),
+    #[error("a keyed limit must be a positive signed 64-bit integer")]
+    Limit,
     #[error("PostgreSQL listener disconnected")]
     Disconnected,
     #[error("PostgreSQL snapshot timed out")]
@@ -30,7 +35,8 @@ pub enum Error {
 #[derive(Clone)]
 pub struct PgSource {
     channel: String,
-    sql: String,
+    select: String,
+    order: Option<keyed::Order>,
     args: PgArguments,
 }
 
@@ -52,7 +58,8 @@ impl PgSource {
         }
         Ok(Self {
             channel: channel.into(),
-            sql: format!("SELECT to_jsonb(ds.*) FROM (\n{select}\n) AS ds"),
+            select: select.into(),
+            order: None,
             args: PgArguments::default(),
         })
     }
@@ -71,8 +78,17 @@ impl PgSource {
         &self,
         writer: impl Executor<'e, Database = Postgres>,
     ) -> Result<(), Error> {
-        sqlx::query("SELECT pg_notify($1, '')")
+        self.signal(writer, "").await
+    }
+
+    async fn signal<'e>(
+        &self,
+        writer: impl Executor<'e, Database = Postgres>,
+        payload: &str,
+    ) -> Result<(), Error> {
+        sqlx::query("SELECT pg_notify($1, $2)")
             .bind(&self.channel)
+            .bind(payload)
             .execute(writer)
             .await?;
         Ok(())
@@ -83,9 +99,16 @@ impl PgSource {
         &self,
         db: impl Executor<'e, Database = Postgres>,
     ) -> Result<Vec<Value>, Error> {
-        let mut rows = sqlx::query_scalar_with::<_, Value, _>(&self.sql, self.args.clone())
+        let sql = match &self.order {
+            Some(order) => order.baseline(&self.select)?,
+            None => format!("SELECT to_jsonb(ds.*) FROM (\n{}\n) AS ds", self.select),
+        };
+        let mut rows = sqlx::query_scalar_with::<_, Value, _>(&sql, self.args.clone())
             .fetch_all(db)
             .await?;
+        if let Some(order) = &self.order {
+            order.validate(&rows)?;
+        }
         normalize_ids(&mut rows);
         Ok(rows)
     }
@@ -121,7 +144,7 @@ mod tests {
             .unwrap()
             .bind("a'bc")
             .unwrap();
-        assert!(!src.sql.contains("a'bc"));
+        assert!(!src.select.contains("a'bc"));
         assert_eq!(src.args.len(), 1);
     }
 
