@@ -9,8 +9,8 @@ pub(super) fn quote(name: &str) -> Result<String, Error> {
 }
 
 impl PgSource {
-    /// Generate PostgreSQL 14+ migration SQL. The same channel can be attached
-    /// to every table contributing to the view. No row data leaves PostgreSQL.
+    /// Generate PostgreSQL 14+ migration SQL. A keyed trigger sends only
+    /// integer keys and requires the table's id to match the projection id.
     pub fn trigger_sql(&self, schema: &str, table: &str) -> Result<String, Error> {
         let schema = quote(schema)?;
         let table = quote(table)?;
@@ -19,8 +19,41 @@ impl PgSource {
         let suffix = crate::sequence::fingerprint(std::slice::from_ref(channel));
         // Channel characters are restricted by PgSource::new. Schema and table
         // are quoted separately; never accept a raw SQL fragment for either.
+        if self.order.is_some() {
+            // Reuse the statement trigger name on upgrade. A leftover broad
+            // notification would defeat every keyed refresh.
+            return Ok(format!(
+                r#"CREATE OR REPLACE FUNCTION {schema}.deltasync_key_v1()
+RETURNS trigger LANGUAGE plpgsql AS $ds$
+DECLARE
+  payload text;
+BEGIN
+  IF TG_OP = 'TRUNCATE' THEN
+    payload := '';
+  ELSIF TG_OP = 'DELETE' THEN
+    payload := OLD.id::text;
+  ELSIF TG_OP = 'INSERT' THEN
+    payload := NEW.id::text;
+  ELSIF OLD.id IS DISTINCT FROM NEW.id THEN
+    payload := pg_catalog.json_build_array(OLD.id, NEW.id)::text;
+  ELSE
+    payload := NEW.id::text;
+  END IF;
+  PERFORM pg_catalog.pg_notify(TG_ARGV[0], COALESCE(payload, ''));
+  RETURN NULL;
+END;
+$ds$;
+CREATE OR REPLACE TRIGGER deltasync_{suffix}
+AFTER TRUNCATE ON {schema}.{table}
+FOR EACH STATEMENT EXECUTE FUNCTION {schema}.deltasync_key_v1('{channel}');
+CREATE OR REPLACE TRIGGER deltasync_row_{suffix}
+AFTER INSERT OR UPDATE OR DELETE ON {schema}.{table}
+FOR EACH ROW EXECUTE FUNCTION {schema}.deltasync_key_v1('{channel}');"#
+            ));
+        }
         Ok(format!(
-            r#"CREATE OR REPLACE FUNCTION {schema}.deltasync_notify_v1()
+            r#"DROP TRIGGER IF EXISTS deltasync_row_{suffix} ON {schema}.{table};
+CREATE OR REPLACE FUNCTION {schema}.deltasync_notify_v1()
 RETURNS trigger LANGUAGE plpgsql AS $ds$
 BEGIN
   PERFORM pg_catalog.pg_notify(TG_ARGV[0], '');

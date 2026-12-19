@@ -342,3 +342,102 @@ async fn keyed_refresh_skips_untouched_rows_and_refills_only_missing_slots() {
         .await
         .unwrap();
 }
+
+#[cfg(feature = "axum")]
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn keyed_trigger_tracks_primary_key_changes_deletes_and_truncate_over_websocket() {
+    use common::{connect, read};
+    let pool = database().await;
+    let schema = format!("keyed_{}", rand::random::<u64>());
+    sqlx::raw_sql(&format!(
+        "CREATE SCHEMA {schema};
+        CREATE TABLE {schema}.queue(id int PRIMARY KEY, priority int NOT NULL, status text)"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let query = format!("SELECT id, priority, status FROM {schema}.queue");
+    let old = PgSource::new(&schema, &query).unwrap();
+    old.install_trigger(&pool, &schema, "queue").await.unwrap();
+    let source = PgSource::keyed(&schema, &query, "priority", None).unwrap();
+    for _ in 0..2 {
+        source
+            .install_trigger(&pool, &schema, "queue")
+            .await
+            .unwrap();
+    }
+    let mut monitor = PgListener::connect_with(&pool).await.unwrap();
+    monitor.listen(&schema).await.unwrap();
+    let feed = source.start(&pool).await.unwrap();
+    let app = axum::Router::new().route("/queue", feed.route());
+    let mut ws = connect(app, Value::Null).await;
+    assert_eq!(read(&mut ws).await["rows"], json!([]));
+    let write = |sql: &str| sql.replace("queue", &format!("{schema}.queue"));
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(&write("INSERT INTO queue VALUES (99,0,'rollback')"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    for (sql, key, expected) in [
+        (
+            "INSERT INTO queue VALUES (10,1,'queued')",
+            json!(10),
+            json!(["10"]),
+        ),
+        (
+            "INSERT INTO queue VALUES (2,1,'queued')",
+            json!(2),
+            json!(["2", "10"]),
+        ),
+        (
+            "UPDATE queue SET id=3, priority=0 WHERE id=10",
+            json!([10, 3]),
+            json!(["3", "2"]),
+        ),
+        ("DELETE FROM queue WHERE id=3", json!(3), json!(["2"])),
+    ] {
+        sqlx::query(&write(sql)).execute(&pool).await.unwrap();
+        let event = timeout(Duration::from_secs(3), monitor.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(event.payload()).unwrap(), key);
+        let frame = read(&mut ws).await;
+        assert_eq!(frame["changes"][0]["order"], expected);
+        assert_eq!(
+            serde_json::from_str::<Value>(&feed.sync(None).text).unwrap()["rows"],
+            json!(source.load(&pool).await.unwrap())
+        );
+    }
+    sqlx::query(&write("UPDATE queue SET status='ready' WHERE id=2"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        read(&mut ws).await["changes"],
+        json!([{"set":{"2":{"status":"ready"}}}])
+    );
+    sqlx::query(&write("TRUNCATE queue"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(read(&mut ws).await["changes"][0]["remove"], json!(["2"]));
+    drop(ws);
+    drop(feed);
+    drop(monitor);
+    old.install_trigger(&pool, &schema, "queue").await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_trigger WHERE tgrelid = $1::regclass AND NOT tgisinternal",
+    )
+    .bind(format!("{schema}.queue"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}

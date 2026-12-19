@@ -72,6 +72,18 @@ impl Order {
         Ok(())
     }
 
+    // IDs in the cache are normalized to strings, including when id itself
+    // is the sort column. Both values were validated before normalization.
+    fn sort_key(&self, row: &Value) -> (i64, i64) {
+        let id = row["id"].as_str().unwrap().parse::<i64>().unwrap();
+        let rank = if self.column == "id" {
+            id
+        } else {
+            row[&self.column].as_i64().unwrap()
+        };
+        (rank, id)
+    }
+
     fn boundary(&self, feed: &Feed, ids: &BTreeSet<i64>) -> Option<Boundary> {
         let limit = self.limit?;
         let state = feed.state.lock().unwrap();
@@ -80,9 +92,10 @@ impl Order {
             return None;
         }
         let last = view.ids.last()?;
+        let (rank, id) = self.sort_key(&view.rows[last]);
         Some(Boundary {
-            rank: view.rows[last][&self.column].as_i64().unwrap(),
-            id: last.parse().unwrap(),
+            rank,
+            id,
             affected: ids
                 .iter()
                 .filter(|id| view.rows.contains_key(&id.to_string()))
@@ -111,6 +124,8 @@ impl Order {
             }
             let boundary = format!("(${}, ${})", n + 1, n + 2);
             let count = n + 3;
+            // Limit *keys* before projecting. PostgreSQL can otherwise
+            // evaluate expensive fields for every candidate before sorting.
             format!(
                 r#"WITH ds_rows AS NOT MATERIALIZED (
 {select}
@@ -119,8 +134,12 @@ impl Order {
 )
 SELECT to_jsonb(d.*) FROM ds_changed d
 UNION ALL
-(SELECT to_jsonb(d.*) FROM ds_rows d WHERE (d.{rank}, d.id) > {boundary}
- ORDER BY d.{rank}, d.id LIMIT (SELECT GREATEST(0, ${count} - count(*)) FROM ds_changed))"#
+SELECT to_jsonb(d.*) FROM ds_rows d
+WHERE ${count} > (SELECT count(*) FROM ds_changed)
+  AND d.id = ANY(ARRAY(
+    SELECT id FROM ds_rows WHERE ({rank}, id) > {boundary}
+    ORDER BY {rank}, id LIMIT (SELECT GREATEST(0, ${count} - count(*)) FROM ds_changed)
+  ))"#
             )
         } else {
             format!("SELECT to_jsonb(d.*) FROM (\n{select}\n) d WHERE d.id = ANY(${n})")
@@ -161,7 +180,7 @@ UNION ALL
             order.append(&mut patch.ids);
             order.sort_by_cached_key(|id| {
                 let row = patch.rows.get(id).unwrap_or_else(|| &view.rows[id]);
-                (row[rank].as_i64().unwrap(), id.parse::<i64>().unwrap())
+                self.sort_key(row)
             });
             if let Some(limit) = self.limit {
                 for id in order.drain(limit.min(order.len())..) {
@@ -229,6 +248,21 @@ mod tests {
                 .is_err()
         );
         assert_eq!(feed.sync(None).text, before.text);
+    }
+
+    #[test]
+    fn id_can_be_the_sort_key() {
+        let order = Order {
+            column: "id".into(),
+            limit: Some(2),
+        };
+        let feed = Feed::new(vec![]).unwrap();
+        let ids = BTreeSet::from([2, 10]);
+        order
+            .apply(&feed, &ids, vec![json!({"id":10}), json!({"id":2})])
+            .unwrap();
+        let edge = order.boundary(&feed, &ids).unwrap();
+        assert_eq!((edge.rank, edge.id, edge.affected), (10, 10, 2));
     }
 
     #[test]

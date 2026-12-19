@@ -217,3 +217,15 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[test]
+fn keyed_notifications_include_old_keys_and_deduplicate() {
+    let mut ids = BTreeSet::new();
+    assert!(collect_ids("1", &mut ids));
+    assert!(collect_ids("[1, 9223372036854775807]", &mut ids));
+    assert_eq!(ids, BTreeSet::from([1, i64::MAX]));
+    for payload in ["", "oops", "[1]", "[1,2,3]"] {
+        assert!(!collect_ids(payload, &mut ids));
+    }
+}
