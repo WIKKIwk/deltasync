@@ -124,7 +124,7 @@ dependencies:
   deltasync:
     git:
       url: https://github.com/WIKKIwk/deltasync.git
-      ref: c1ef7714c91d5bcb3801e400288c7807613321c6
+      ref: 56486afd3fd83b7fc2bb3557dc31b16df34310b6
       path: dart
 ```
 
@@ -141,7 +141,7 @@ The RAM cache works automatically. Field changes update only the affected rows a
 
 For [native persistence](dart/example/parcels.dart), pass `cache: ViewCache(FileSnapshotStore(directory), scope: scope)` and import `package:deltasync/deltasync_io.dart`. Supply an app-private directory and a stable scope including tenant, user, permissions and filters. Keys also include the endpoint and query except `ticket`. On web, implement `SnapshotStore` with your storage provider. Disk is optional, plaintext, limited to 16 MiB per view and seven days by default. The host owns aggregate eviction. A cached view is display-only until confirmed. Always authorize mutations on the server.
 
-The same `ViewCache` setup now saves incremental changes automatically. Use one writer per scope and endpoint. A native file holds a checkpoint followed by checksummed replay batches. Existing snapshots load without migration. Stores implementing just `SnapshotStore` use separate keys for batches and must support removal of missing keys. New checkpoints share field names across adjacent rows and build the ID index in bulk on restore. The wire format and `view.rows` API stay the same. On macOS and iOS, `FileSnapshotStore` automatically aligns the first journal write when the checkpoint budget permits. See [single-write timings](docs/dart-write.md), [100,000-row restore measurements](docs/dart-restore.md) and [journal limits](docs/dart-disk.md).
+The same `ViewCache` setup now saves incremental changes automatically. Use one writer per scope and endpoint. The native store saves a checkpoint followed by checksummed replay batches. Existing snapshots load without migration. Stores implementing just `SnapshotStore` use separate keys for batches and must support removal of missing keys. New checkpoints share field names across adjacent rows and build the ID index in bulk on restore. The wire format and `view.rows` API stay the same. On macOS and iOS, `FileSnapshotStore` automatically aligns the first journal write when the checkpoint budget permits and rotates later writes into small segments. Keep the `.snapshot` file and any adjacent `.snapshot.parts` directory together. The library clears both on logout. See [grouped and sustained writes](docs/dart-batches.md), [single-write timings](docs/dart-write.md), [100,000-row restore measurements](docs/dart-restore.md) and [journal limits](docs/dart-disk.md).
 
 Await `close(clearCache: true)` before switching accounts. It closes the stream, clears RAM and waits for queued writes before deleting the scoped cache. If deletion fails, the future throws even with an `onError` callback. Retry the same call after storage becomes writable. If deletion and invalidation both fail, old data can remain on disk. Avoid reopening that scope until cleanup succeeds.
 
