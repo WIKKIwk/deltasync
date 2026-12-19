@@ -34,19 +34,6 @@ pub struct PgFeed {
     _task: Arc<ListenerTask>,
 }
 
-// Empty and unknown payloads invalidate the whole view, even in a mixed batch.
-fn collect_ids(payload: &str, ids: &mut BTreeSet<i64>) -> bool {
-    if let Ok(id) = payload.parse::<i64>() {
-        ids.insert(id);
-        true
-    } else if let Ok(pair) = serde_json::from_str::<[i64; 2]>(payload) {
-        ids.extend(pair);
-        true
-    } else {
-        false
-    }
-}
-
 impl PgSource {
     /// Listen first, then load on that connection so no commit can slip
     /// between the initial read and subscription. Requires a Tokio runtime.
@@ -58,10 +45,10 @@ impl PgSource {
         pool: &PgPool,
         retention: Retention,
     ) -> Result<PgFeed, Error> {
-        let (listener, rows) = self.open(pool).await?;
+        let mut source = self.clone();
+        let (listener, rows) = source.open(pool).await?;
         let feed = Feed::with_retention(rows, retention)?;
         let (tx, status) = watch::channel(Status::Live);
-        let source = self.clone();
         let writer = feed.clone();
         let pool = pool.clone();
         let task = tokio::spawn(async move {
@@ -78,11 +65,15 @@ impl PgSource {
         })
     }
 
-    async fn open(&self, pool: &PgPool) -> Result<(PgListener, Vec<serde_json::Value>), Error> {
+    async fn open(&mut self, pool: &PgPool) -> Result<(PgListener, Vec<serde_json::Value>), Error> {
         timeout(READ_TIMEOUT, async {
             let mut listener = PgListener::connect_with(pool).await?;
             listener.eager_reconnect(false);
             listener.listen(&self.channel).await?;
+            if let Some(order) = &mut self.order {
+                order.kind =
+                    Some(super::id::Kind::detect(&mut listener, &self.select, &self.params).await?);
+            }
             let rows = self.load(&mut listener).await?;
             Ok((listener, rows))
         })
@@ -96,19 +87,20 @@ impl PgSource {
             // continuous writes cannot postpone publication indefinitely.
             let first = listener.try_recv().await?.ok_or(Error::Disconnected)?;
             let mut ids = BTreeSet::new();
-            let mut keyed = self.order.is_some() && collect_ids(first.payload(), &mut ids);
+            let mut keyed = self.order.as_ref().and_then(|o| o.kind);
+            keyed = keyed.filter(|kind| kind.collect(first.payload(), &mut ids));
             let deadline = Instant::now() + BATCH_WINDOW;
             for _ in 1..128 {
                 match timeout_at(deadline, listener.try_recv()).await {
                     Err(_) => break,
                     Ok(event) => {
                         let event = event?.ok_or(Error::Disconnected)?;
-                        keyed = keyed && collect_ids(event.payload(), &mut ids);
+                        keyed = keyed.filter(|kind| kind.collect(event.payload(), &mut ids));
                     }
                 }
             }
             timeout(READ_TIMEOUT, async {
-                if let Some(order) = self.order.as_ref().filter(|_| keyed) {
+                if let Some(order) = self.order.as_ref().filter(|_| keyed.is_some()) {
                     order.refresh(self, &mut listener, feed, &mut ids).await
                 } else {
                     feed.publish(self.load(&mut listener).await?)?;
@@ -121,7 +113,7 @@ impl PgSource {
     }
 
     async fn run(
-        &self,
+        mut self,
         pool: &PgPool,
         mut listener: PgListener,
         feed: Feed,
@@ -215,17 +207,5 @@ mod tests {
             src.start(&pool).await,
             Err(Error::Sql(sqlx::Error::PoolClosed))
         ));
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn keyed_notifications_include_old_keys_and_deduplicate() {
-    let mut ids = BTreeSet::new();
-    assert!(collect_ids("1", &mut ids));
-    assert!(collect_ids("[1, 9223372036854775807]", &mut ids));
-    assert_eq!(ids, BTreeSet::from([1, i64::MAX]));
-    for payload in ["", "oops", "[1]", "[1,2,3]"] {
-        assert!(!collect_ids(payload, &mut ids));
     }
 }

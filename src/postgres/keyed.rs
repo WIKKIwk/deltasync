@@ -1,6 +1,6 @@
-//! A keyed projection has one row per signed integer id and a stable integer
+//! A keyed projection has one row per id and a stable
 //! sort key. Only this listener writes its feed, including during recovery.
-use super::{Error, PgSource, normalize_ids, trigger::quote};
+use super::{Error, PgSource, id::Kind, normalize_ids, trigger::quote};
 use crate::{Feed, View};
 use serde_json::{Value, json, value::to_raw_value};
 use sqlx::{Arguments, Executor, Postgres};
@@ -8,20 +8,21 @@ use std::collections::BTreeSet;
 
 #[derive(Clone)]
 pub(super) struct Order {
+    pub(super) kind: Option<Kind>,
     column: String,
     limit: Option<usize>,
 }
 
 struct Boundary {
     rank: i64,
-    id: i64,
+    id: String,
     affected: i64,
 }
 
 impl PgSource {
     /// Supply a row-local SELECT *without* ordering, LIMIT or OFFSET. The
     /// source owns ascending (rank, id) order and optional top-N membership.
-    /// Both output columns must be non-null PostgreSQL integers.
+    /// Use integer, UUID, text or varchar IDs. The rank is an integer or id itself.
     pub fn keyed(
         channel: &str,
         select: &str,
@@ -34,6 +35,7 @@ impl PgSource {
             return Err(Error::Limit);
         }
         source.order = Some(Order {
+            kind: None,
             column: rank.into(),
             limit,
         });
@@ -45,46 +47,74 @@ impl PgSource {
     pub async fn notify_id<'e>(
         &self,
         writer: impl Executor<'e, Database = Postgres>,
-        id: i64,
+        id: impl std::fmt::Display,
     ) -> Result<(), Error> {
-        self.signal(writer, &id.to_string()).await
+        let payload = json!(id.to_string()).to_string();
+        // A long or heavily escaped ID must not abort the caller's write.
+        self.signal(writer, if payload.len() >= 8000 { "" } else { &payload })
+            .await
     }
 }
 
 impl Order {
     pub(super) fn baseline(&self, select: &str) -> Result<String, Error> {
-        let rank = quote(&self.column)?;
         let limit = self
             .limit
             .map(|n| format!(" LIMIT {n}"))
             .unwrap_or_default();
+        let prefix = if self.column == "id" {
+            String::new()
+        } else {
+            format!("ds.{}, ", quote(&self.column)?)
+        };
+        // Standalone load accepts any SQLx Executor, including a consumed
+        // borrow. Resolve its text collation in the same statement. Live
+        // feeds already know the type and use the native index expression.
+        let key = match self.kind {
+            Some(kind) => kind.order_expr(),
+            None => {
+                r#"CASE WHEN pg_typeof(ds.id) IN ('text'::regtype,'varchar'::regtype) THEN ds.id::text COLLATE "C" END, ds.id"#
+            }
+        };
         Ok(format!(
-            "SELECT to_jsonb(ds.*) FROM (\n{select}\n) AS ds ORDER BY ds.{rank}, ds.id{limit}"
+            "SELECT to_jsonb(ds.*) FROM (\n{select}\n) AS ds ORDER BY {prefix}{key}{limit}"
         ))
     }
 
     pub(super) fn validate(&self, rows: &[Value]) -> Result<(), Error> {
         for row in rows {
-            if !row["id"].is_i64() || !row[&self.column].is_i64() {
+            let id = &row["id"];
+            let text = id.as_str().is_some_and(|id| !id.is_empty());
+            let valid = match self.kind {
+                Some(Kind::Integer) => id.is_i64(),
+                Some(Kind::Text | Kind::Uuid) => text,
+                None => text || id.is_i64(),
+            };
+            if !valid || (self.column != "id" && !row[&self.column].is_i64()) {
                 return Err(Error::Key(self.column.clone()));
             }
         }
         Ok(())
     }
 
-    // IDs in the cache are normalized to strings, including when id itself
-    // is the sort column. Both values were validated before normalization.
-    fn sort_key(&self, row: &Value) -> (i64, i64) {
-        let id = row["id"].as_str().unwrap().parse::<i64>().unwrap();
+    // PostgreSQL emits canonical UUIDs, whose byte order matches lexical
+    // order. Numeric-looking text remains text, even when sorted by id.
+    fn sort_key<'a>(&self, row: &'a Value) -> (i64, i64, &'a str) {
+        let id = row["id"].as_str().unwrap();
         let rank = if self.column == "id" {
-            id
+            0
         } else {
             row[&self.column].as_i64().unwrap()
         };
-        (rank, id)
+        let numeric = if self.kind == Some(Kind::Integer) {
+            id.parse().unwrap()
+        } else {
+            0
+        };
+        (rank, numeric, id)
     }
 
-    fn boundary(&self, feed: &Feed, ids: &BTreeSet<i64>) -> Option<Boundary> {
+    fn boundary(&self, feed: &Feed, ids: &BTreeSet<String>) -> Option<Boundary> {
         let limit = self.limit?;
         let state = feed.state.lock().unwrap();
         let view = &state.view;
@@ -92,14 +122,11 @@ impl Order {
             return None;
         }
         let last = view.ids.last()?;
-        let (rank, id) = self.sort_key(&view.rows[last]);
+        let (rank, _, id) = self.sort_key(&view.rows[last]);
         Some(Boundary {
             rank,
-            id,
-            affected: ids
-                .iter()
-                .filter(|id| view.rows.contains_key(&id.to_string()))
-                .count() as i64,
+            id: id.to_owned(),
+            affected: ids.iter().filter(|id| view.rows.contains_key(*id)).count() as i64,
         })
     }
 
@@ -108,7 +135,7 @@ impl Order {
         source: &PgSource,
         db: &mut sqlx::postgres::PgListener,
         feed: &Feed,
-        ids: &mut BTreeSet<i64>,
+        ids: &mut BTreeSet<String>,
     ) -> Result<(), Error> {
         loop {
             let edge = self.boundary(feed, ids);
@@ -123,10 +150,13 @@ impl Order {
     // A later commit may already have moved a cached row beyond the boundary
     // while its notification is still queued. Count it as touched and retry
     // before publishing. Each retry adds at least one previously cached ID.
-    fn include_moved(feed: &Feed, ids: &mut BTreeSet<i64>, rows: &[Value]) -> bool {
+    fn include_moved(feed: &Feed, ids: &mut BTreeSet<String>, rows: &[Value]) -> bool {
         let mut candidates = rows
             .iter()
-            .filter_map(|row| row["id"].as_i64())
+            .map(|row| match row["id"].as_str() {
+                Some(s) => s.to_owned(),
+                None => row["id"].to_string(),
+            })
             .filter(|id| !ids.contains(id))
             .peekable();
         if candidates.peek().is_none() {
@@ -134,7 +164,7 @@ impl Order {
         }
         let state = feed.state.lock().unwrap();
         let moved: Vec<_> = candidates
-            .filter(|id| state.view.rows.contains_key(&id.to_string()))
+            .filter(|id| state.view.rows.contains_key(id))
             .collect();
         let retry = !moved.is_empty();
         ids.extend(moved);
@@ -148,19 +178,26 @@ impl Order {
         source: &PgSource,
         db: impl Executor<'e, Database = Postgres>,
         edge: Option<Boundary>,
-        ids: &BTreeSet<i64>,
+        ids: &BTreeSet<String>,
     ) -> Result<Vec<Value>, Error> {
         let mut args = source.args.clone();
-        args.add(ids.iter().copied().collect::<Vec<_>>())
+        let kind = self.kind.expect("live source prepared before refresh");
+        let ty = kind.sql_type();
+        args.add(ids.iter().map(String::as_str).collect::<Vec<_>>())
             .map_err(sqlx::Error::Encode)?;
         let n = args.len();
         let select = &source.select;
         let sql = if let Some(edge) = edge {
-            let rank = quote(&self.column)?;
-            for value in [edge.rank, edge.id, edge.affected] {
-                args.add(value).map_err(sqlx::Error::Encode)?;
-            }
-            let boundary = format!("(${}, ${})", n + 1, n + 2);
+            let rank = if self.column == "id" {
+                "0::bigint".to_owned()
+            } else {
+                quote(&self.column)?
+            };
+            let key = kind.order_expr();
+            args.add(edge.rank).map_err(sqlx::Error::Encode)?;
+            args.add(edge.id).map_err(sqlx::Error::Encode)?;
+            args.add(edge.affected).map_err(sqlx::Error::Encode)?;
+            let boundary = format!("(${}, ${}::{ty})", n + 1, n + 2);
             let count = n + 3;
             // Limit *keys* before projecting. PostgreSQL can otherwise
             // evaluate expensive fields for every candidate before sorting.
@@ -168,19 +205,19 @@ impl Order {
                 r#"WITH ds_rows AS NOT MATERIALIZED (
 {select}
 ), ds_changed AS MATERIALIZED (
-  SELECT * FROM ds_rows WHERE id = ANY(${n}) AND ({rank}, id) <= {boundary}
+  SELECT * FROM ds_rows WHERE id = ANY(${n}::{ty}[]) AND ({rank}, {key}) <= {boundary}
 )
 SELECT to_jsonb(d.*) FROM ds_changed d
 UNION ALL
 SELECT to_jsonb(d.*) FROM ds_rows d
 WHERE ${count} > (SELECT count(*) FROM ds_changed)
   AND d.id = ANY(ARRAY(
-    SELECT id FROM ds_rows WHERE ({rank}, id) > {boundary}
-    ORDER BY {rank}, id LIMIT (SELECT GREATEST(0, ${count} - count(*)) FROM ds_changed)
+    SELECT id FROM ds_rows WHERE ({rank}, {key}) > {boundary}
+    ORDER BY {rank}, {key} LIMIT (SELECT GREATEST(0, ${count} - count(*)) FROM ds_changed)
   ))"#
             )
         } else {
-            format!("SELECT to_jsonb(d.*) FROM (\n{select}\n) d WHERE d.id = ANY(${n})")
+            format!("SELECT to_jsonb(d.*) FROM (\n{select}\n) d WHERE d.id = ANY(${n}::{ty}[])")
         };
         let rows = sqlx::query_scalar_with::<_, Value, _>(&sql, args)
             .fetch_all(db)
@@ -188,7 +225,12 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
         Ok(rows)
     }
 
-    fn apply(&self, feed: &Feed, ids: &BTreeSet<i64>, mut rows: Vec<Value>) -> Result<(), Error> {
+    fn apply(
+        &self,
+        feed: &Feed,
+        ids: &BTreeSet<String>,
+        mut rows: Vec<Value>,
+    ) -> Result<(), Error> {
         self.validate(&rows)?;
         normalize_ids(&mut rows);
         let mut patch = View::build(rows)?;
@@ -197,8 +239,8 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
         let mut change = json!({});
         let mut removed: BTreeSet<_> = ids
             .iter()
-            .map(ToString::to_string)
-            .filter(|id| view.rows.contains_key(id) && !patch.rows.contains_key(id))
+            .filter(|id| view.rows.contains_key(*id) && !patch.rows.contains_key(*id))
+            .cloned()
             .collect();
 
         // Ordinary field edits never walk or clone the unaffected cache.
@@ -256,15 +298,44 @@ mod tests {
     }
     fn order() -> Order {
         Order {
+            kind: Some(Kind::Integer),
             column: "priority".into(),
             limit: Some(2),
         }
     }
     #[test]
+    fn text_order_keeps_numeric_strings_and_unicode_distinct() {
+        let order = Order {
+            kind: Some(Kind::Text),
+            column: "priority".into(),
+            limit: None,
+        };
+        let feed = Feed::new(vec![]).unwrap();
+        let keys = ["2", "10", "01", "1", "é", "A", "💚"];
+        let ids = keys.map(String::from).into_iter().collect();
+        let rows = keys
+            .iter()
+            .map(|id| json!({"id":id,"priority":1}))
+            .collect();
+        order.apply(&feed, &ids, rows).unwrap();
+        assert_eq!(
+            feed.state.lock().unwrap().view.ids,
+            ["01", "1", "10", "2", "A", "é", "💚"]
+        );
+        let before = feed.sync(None);
+        assert!(
+            order
+                .apply(&feed, &ids, vec![json!({"id":"","priority":1})])
+                .is_err()
+        );
+        assert_eq!(feed.sync(None).cursor, before.cursor);
+    }
+
+    #[test]
     fn field_edits_share_history_and_invalid_batches_are_atomic() {
         let feed = Feed::new(vec![json!({"id":"2","priority":3,"x":1})]).unwrap();
         let base = feed.sync(None);
-        let ids = BTreeSet::from([2]);
+        let ids = BTreeSet::from([2].map(|n| n.to_string()));
         let mut update = row(2, 3);
         update["status"] = Value::Null;
         order().apply(&feed, &ids, vec![update.clone()]).unwrap();
@@ -295,26 +366,30 @@ mod tests {
             json!({"id":"2","priority":2}),
         ])
         .unwrap();
-        let mut ids = BTreeSet::from([1]);
+        let mut ids = BTreeSet::from([1].map(|n| n.to_string()));
         let rows = vec![row(2, 3), row(4, 4)];
         assert!(Order::include_moved(&feed, &mut ids, &rows));
-        assert_eq!(ids, BTreeSet::from([1, 2]));
+        assert_eq!(ids, BTreeSet::from([1, 2].map(|n| n.to_string())));
         assert!(!Order::include_moved(&feed, &mut ids, &rows));
     }
 
     #[test]
     fn id_can_be_the_sort_key() {
         let order = Order {
+            kind: Some(Kind::Integer),
             column: "id".into(),
             limit: Some(2),
         };
         let feed = Feed::new(vec![]).unwrap();
-        let ids = BTreeSet::from([2, 10]);
+        let ids = BTreeSet::from([2, 10].map(|n| n.to_string()));
         order
             .apply(&feed, &ids, vec![json!({"id":10}), json!({"id":2})])
             .unwrap();
         let edge = order.boundary(&feed, &ids).unwrap();
-        assert_eq!((edge.rank, edge.id, edge.affected), (10, 10, 2));
+        assert_eq!(
+            (edge.rank, edge.id, edge.affected),
+            (0, "10".to_string(), 2)
+        );
     }
 
     #[test]
@@ -322,7 +397,7 @@ mod tests {
         let feed = Feed::new(vec![]).unwrap();
         let check = |ids: &[i64], rows, expected: &[&str]| {
             order()
-                .apply(&feed, &ids.iter().copied().collect(), rows)
+                .apply(&feed, &ids.iter().map(ToString::to_string).collect(), rows)
                 .unwrap();
             let state = feed.state.lock().unwrap();
             assert_eq!(state.view.ids, expected);

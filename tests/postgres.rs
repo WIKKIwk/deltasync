@@ -460,3 +460,106 @@ async fn keyed_trigger_tracks_primary_key_changes_deletes_and_truncate_over_webs
         .await
         .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn keyed_manual_hints_detect_empty_projections_and_refill_by_native_id() {
+    use sqlx::types::Uuid;
+    let pool = database().await;
+    for (ty, values) in [
+        (
+            "uuid",
+            [
+                "00000000-0000-0000-0000-000000000001",
+                "a2345678-1234-1234-1234-123456789abc",
+                "f0000000-0000-0000-0000-000000000000",
+            ],
+        ),
+        ("text", ["001", "1", "10"]),
+        ("varchar(64)", ["Z", "[1,2]", "é"]),
+        ("int", ["2", "10", "20"]),
+    ] {
+        let table = format!("manual_{}", rand::random::<u64>());
+        sqlx::query(&format!(
+            "CREATE TABLE {table}(id {ty} PRIMARY KEY, owner int, divisor int)"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let source = PgSource::keyed(
+            &table,
+            &format!("SELECT id, 10/divisor AS val FROM {table} WHERE owner=$1"),
+            "id",
+            Some(2),
+        )
+        .unwrap()
+        .bind(1i32)
+        .unwrap();
+        let feed = source.start(&pool).await.unwrap();
+        let mut changed = feed.subscribe();
+        let rows = || serde_json::from_str::<Value>(&feed.sync(None).text).unwrap()["rows"].clone();
+        assert_eq!(rows(), json!([]));
+        let mut tx = pool.begin().await.unwrap();
+        for id in values.iter().rev() {
+            sqlx::query(&format!("INSERT INTO {table} VALUES ($1::{ty},1,1)"))
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            source.notify_id(&mut *tx, id).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+        timeout(Duration::from_secs(4), changed.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rows(), json!(source.load(&pool).await.unwrap()), "{ty}");
+        assert_eq!(rows()[0]["id"], values[0]);
+        assert_eq!(rows()[1]["id"], values[1]);
+
+        // Row zero must stay cached even when reading it would fail.
+        sqlx::query(&format!("UPDATE {table} SET divisor=0 WHERE id=$1::{ty}"))
+            .bind(values[0])
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(source.load(&pool).await.is_err());
+        for sql in ["UPDATE @ SET divisor=2", "DELETE FROM @"] {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query(&format!("{} WHERE id=$1::{ty}", sql.replace('@', &table)))
+                .bind(values[1])
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            if ty == "uuid" && sql.starts_with("UPDATE") {
+                source
+                    .notify_id(&mut *tx, Uuid::parse_str(values[1]).unwrap())
+                    .await
+                    .unwrap();
+            } else if ty == "uuid" {
+                source
+                    .notify_id(&mut *tx, values[1].to_uppercase())
+                    .await
+                    .unwrap();
+            } else {
+                source.notify_id(&mut *tx, values[1]).await.unwrap();
+            }
+            tx.commit().await.unwrap();
+            timeout(Duration::from_secs(4), changed.changed())
+                .await
+                .unwrap_or_else(|_| panic!("{ty} {sql} {:?}", feed.status().borrow()))
+                .unwrap();
+            assert_eq!(rows()[0], json!({"id":values[0],"val":10}));
+            if sql.starts_with("UPDATE") {
+                assert_eq!(rows()[1], json!({"id":values[1],"val":5}));
+            } else {
+                assert_eq!(rows()[1], json!({"id":values[2],"val":10}));
+            }
+        }
+        drop(feed);
+        sqlx::query(&format!("DROP TABLE {table}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}

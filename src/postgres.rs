@@ -1,5 +1,6 @@
 //! Opt-in PostgreSQL source. Pass a trusted, ordered SELECT and bind values
 //! separately. Each row must expose an id (string or integer).
+mod id;
 mod keyed;
 mod live;
 mod trigger;
@@ -16,7 +17,9 @@ pub enum Error {
     EmptyQuery,
     #[error("expected separate, nonempty PostgreSQL schema and table names of at most 63 bytes")]
     Identifier,
-    #[error("keyed projections require integer id and integer {0}")]
+    #[error("unsupported keyed id type {0}, expected integer, uuid, text or varchar")]
+    IdType(String),
+    #[error("keyed projections require a nonempty id and an integer sort column (or id), got {0}")]
     Key(String),
     #[error("a keyed limit must be a positive signed 64-bit integer")]
     Limit,
@@ -38,6 +41,7 @@ pub struct PgSource {
     select: String,
     order: Option<keyed::Order>,
     args: PgArguments,
+    params: Vec<sqlx::postgres::PgTypeInfo>,
 }
 
 impl PgSource {
@@ -61,6 +65,7 @@ impl PgSource {
             select: select.into(),
             order: None,
             args: PgArguments::default(),
+            params: Vec::new(),
         })
     }
 
@@ -69,6 +74,10 @@ impl PgSource {
         mut self,
         value: T,
     ) -> Result<Self, Error> {
+        if self.order.is_some() {
+            self.params
+                .push(value.produces().unwrap_or_else(T::type_info));
+        }
         self.args.add(value).map_err(sqlx::Error::Encode)?;
         Ok(self)
     }
