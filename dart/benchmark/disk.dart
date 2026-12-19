@@ -5,21 +5,21 @@ import 'package:deltasync/deltasync.dart';
 import 'package:deltasync/deltasync_io.dart';
 import 'ram.dart' show size, cursor, replay, edit, status, verify;
 
-class _Meter implements SnapshotStore {
-  final FileSnapshotStore files;
+class _Meter extends FileSnapshotStore {
   int written = 0;
-  _Meter(Directory dir) : files = FileSnapshotStore(dir);
-  @override
-  Future<String?> read(String key) => files.read(key);
+  _Meter(super.directory);
   @override
   Future<void> write(String key, String value) {
     // All frames, IDs and cache metadata in this fixture are ASCII.
     written += value.length;
-    return files.write(key, value);
+    return super.write(key, value);
   }
 
   @override
-  Future<void> remove(String key) => files.remove(key);
+  Future<void> append(String key, String value, int expectedBytes) {
+    written += value.length;
+    return super.append(key, value, expectedBytes);
+  }
 }
 
 Future<void> main(List<String> args) async {

@@ -4,6 +4,18 @@ import 'package:deltasync/deltasync_io.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('native append checks UTF-8 offsets and rejects a stale writer',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('ds-append-');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = FileSnapshotStore(dir);
+    final key = 'a' * 64;
+    await store.write(key, '😀');
+    await store.append(key, 'ok', 4);
+    await expectLater(store.append(key, 'oops', 4), throwsStateError);
+    expect(await store.read(key), '😀ok');
+  });
+
   test(
       'disk restores display-only rows, isolates users, rejects damage and clears',
       () async {

@@ -1,8 +1,9 @@
+import 'dart:convert';
 import 'dart:io';
 import 'deltasync.dart';
 
 /// Use an app-private directory. Data is stored as plaintext.
-class FileSnapshotStore implements SnapshotStore {
+class FileSnapshotStore implements AppendSnapshotStore {
   final Directory directory;
   FileSnapshotStore(this.directory);
   File _file(String key) {
@@ -15,7 +16,10 @@ class FileSnapshotStore implements SnapshotStore {
   @override
   Future<String?> read(String key) async {
     final file = _file(key);
-    return await file.exists() ? await file.readAsString() : null;
+    if (!await file.exists()) return null;
+    // A power loss may split a UTF-8 code point in the last journal entry.
+    // Each record is independently checksummed before use.
+    return utf8.decode(await file.readAsBytes(), allowMalformed: true);
   }
 
   @override
@@ -29,6 +33,21 @@ class FileSnapshotStore implements SnapshotStore {
       await file.rename(target.path);
     } finally {
       await temp.delete(recursive: true);
+    }
+  }
+
+  @override
+  Future<void> append(String key, String value, int expectedBytes) async {
+    final target = _file(key);
+    final file = await target.open(mode: FileMode.append);
+    try {
+      if (await file.length() != expectedBytes) {
+        throw StateError('DeltaSync cache length changed');
+      }
+      await file.writeString(value);
+      await file.flush();
+    } finally {
+      await file.close();
     }
   }
 

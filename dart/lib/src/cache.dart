@@ -10,6 +10,12 @@ abstract interface class SnapshotStore {
   Future<void> remove(String key);
 }
 
+/// Optional storage capability for appending one journal record at a time.
+/// A length mismatch must fail without modifying the existing contents.
+abstract interface class AppendSnapshotStore implements SnapshotStore {
+  Future<void> append(String key, String value, int expectedBytes);
+}
+
 /// Use one instance per authorized view, including tenant, account, grants and
 /// query in scope. The URL's query may contain a short-lived ticket.
 class ViewCache {
