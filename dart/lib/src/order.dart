@@ -97,14 +97,22 @@ sealed class _Tree {
 
   // FNV depends on the prefix. Only reuse a subtree result with the exact
   // incoming state. An early move can still require hashing the whole suffix.
-  (int, int)? _input;
-  late (int, int) _output;
+  // A journal can move a range out and back. Keep two verified prefix
+  // states per immutable subtree to avoid rescanning the same suffix.
+  (int, int)? _input, _priorInput;
+  late (int, int) _output, _priorOutput;
   void appendHash(Fingerprint digest) {
     final start = digest.state;
     if (_input == start) {
       digest.state = _output;
+    } else if (_priorInput == start) {
+      digest.state = _priorOutput;
     } else {
       _hash(digest);
+      if (_input != null) {
+        _priorInput = _input;
+        _priorOutput = _output;
+      }
       _input = start;
       _output = digest.state;
     }

@@ -28,6 +28,43 @@ RowData edit(List<String> base, List<String> after, List<List<Object>> ops) => {
     };
 
 void main() {
+  test(
+      'replayed moves validate the exact order across repeated and new prefixes',
+      () {
+    final ids = List.generate(1025, (i) => 'row-$i');
+    final first = snapshot([
+      for (final id in ids) {'id': id}
+    ]);
+    var current = first;
+    for (final n in [1, 1, 2, 3, 1]) {
+      final moved = [...ids.skip(ids.length - n), ...ids.take(ids.length - n)];
+      final forward = edit(ids, moved, [
+        [0, ids.length - n, n],
+        [0, 0, ids.length - n]
+      ]);
+      final reverse = edit(moved, ids, [
+        [0, n, ids.length - n],
+        [0, 0, n]
+      ]);
+      current = apply(current, [
+        {'edit': forward}
+      ]);
+      expect(current.rows.map((r) => r['id']), moved);
+      expect(
+          () => apply(current, [
+                {
+                  'edit': {...reverse, 'hash': forward['hash']}
+                }
+              ]),
+          throwsFormatException);
+      current = apply(current, [
+        {'edit': reverse}
+      ]);
+      expect(current.rows.map((r) => r['id']), ids);
+    }
+    expect(first.rows.map((r) => r['id']), ids);
+  });
+
   test('copy ranges and literals preserve exact IDs across page boundaries',
       () {
     final random = Random(92);
