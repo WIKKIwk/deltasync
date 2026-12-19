@@ -114,14 +114,7 @@ class ViewCache {
         break;
       }
       try {
-        final frames = jsonDecode(payload);
-        if (frames is! List) throw const FormatException();
-        var next = view;
-        for (final frame in frames) {
-          if (frame is! String) throw const FormatException();
-          next = DeltaView.decode(frame, previous: next);
-        }
-        view = next;
+        view = replayJournal(view, payload);
       } on FormatException {
         damaged = true;
         break;
@@ -163,9 +156,8 @@ class ViewCache {
     if (head != null &&
         head.key == key &&
         head.count < (native ? _maxLines : _slots)) {
-      final messages = messagesSince(view, head.token);
-      if (messages != null) {
-        final payload = jsonEncode(messages);
+      final payload = journalSince(view, head.token);
+      if (payload != null) {
         final digest = _hash('${head.digest}\n$stamp\n$payload');
         final line = '$stamp:$digest:$payload';
         final bytes = head.bytes + utf8.encode(line).length + (native ? 1 : 0);

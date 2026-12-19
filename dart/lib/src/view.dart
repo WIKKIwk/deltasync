@@ -4,6 +4,7 @@ import 'dart:math' show max;
 import 'sequence.dart';
 
 part 'checkpoint.dart';
+part 'journal.dart';
 part 'order.dart';
 part 'row_index.dart';
 
@@ -48,7 +49,7 @@ List<String> _ids(dynamic value) {
 // Keep only wire messages between flushes. Owner tokens identify an exact
 // branch even if two independent snapshots have identical server cursors.
 // Neither the tokens nor the messages retain old row indexes.
-typedef _Step = ({Object base, String message});
+typedef _Step = ({Object base, String message, _Column? column});
 
 Object trackForCache(DeltaView view) {
   view._state.trail ??= const [];
@@ -57,16 +58,7 @@ Object trackForCache(DeltaView view) {
 
 void cacheCommitted(DeltaView view) => view._state.trail = const [];
 
-List<String>? messagesSince(DeltaView view, Object token) {
-  if (identical(view._state.index._owner, token)) return const [];
-  final trail = view._state.trail;
-  if (trail == null) return null;
-  final start = trail.indexWhere((s) => identical(s.base, token));
-  if (start < 0) return null;
-  return [for (final step in trail.skip(start)) step.message];
-}
-
-void _track(_Rows previous, _Rows next, String message) {
+void _track(_Rows previous, _Rows next, String message, List changes) {
   final trail = previous.trail;
   if (trail == null) return;
   // Bound transient storage if the app stops saving or the disk stalls.
@@ -80,7 +72,7 @@ void _track(_Rows previous, _Rows next, String message) {
   next.trail = [
     ...trail.skip(first),
     if (message.length <= 512 * 1024)
-      (base: previous.index._owner, message: message),
+      (base: previous.index._owner, message: message, column: _column(changes)),
   ];
 }
 
@@ -138,7 +130,7 @@ class DeltaView {
     if (previous == null ||
         changes is! List ||
         frame['base'] != previous.revision ||
-        jsonEncode(previous.cursor['epoch']) != jsonEncode(epoch) ||
+        !_sameEpoch(previous, epoch) ||
         rev != previous.revision + changes.length) {
       throw const FormatException('Unproven DeltaSync cursor');
     }
@@ -219,7 +211,7 @@ class DeltaView {
       }
     }
     final state = _Rows(ids, byId);
-    _track(previous._state, state, message);
+    _track(previous._state, state, message, changes);
     return DeltaView._(state, nextCursor, true);
   }
 }
