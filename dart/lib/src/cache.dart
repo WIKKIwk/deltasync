@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show Random;
 import 'package:crypto/crypto.dart';
 import 'view.dart';
 
@@ -44,45 +45,194 @@ class ViewCache {
         scope
       ]));
 
-  Future<DeltaView?> load(Uri uri) async {
-    await _pending;
-    final key = _key(uri);
+  // Native stores append in one file. Deterministic key/value slots allow
+  // logout to erase every record even if a slot is missing or corrupt.
+  static const _slots = 128;
+  static const _maxLines = 4096;
+  String _slot(String key, int i) => _hash('journal-v1\n$key\n$i');
+  _Head? _head;
+  _Save? _waiting;
+
+  Future<DeltaView?> load(Uri uri) {
+    _waiting = null;
+    return _enqueue(() => _load(_key(uri)));
+  }
+
+  Future<DeltaView?> _load(String key) async {
+    _head = null;
     final data = await store.read(key);
-    if (data == null) return null;
+    if (data == null || data.length > maxBytes) return null;
+    var bytes = utf8.encode(data).length;
+    if (bytes > maxBytes) return null;
+    final lines = data.split('\n');
+    if (lines.length < 3 || lines.length > 3 + _maxLines) return null;
+    final initial = int.tryParse(lines.first.split('.').first);
+    var digest = lines[1];
+    if (initial == null ||
+        digest != _hash('$key\n${lines.first}\n${lines[2]}')) {
+      return null;
+    }
+    var stamp = initial;
+    late DeltaView view;
     try {
-      if (data.length > maxBytes || utf8.encode(data).length > maxBytes) {
-        return null;
-      }
-      final parts = data.split('\n');
-      if (parts.length != 3) return null;
-      final age =
-          DateTime.now().millisecondsSinceEpoch - int.parse(parts.first);
-      if (age < 0 ||
-          age >= maxAge.inMilliseconds ||
-          parts[1] != _hash('$key\n${parts.first}\n${parts.last}')) {
-        return null;
-      }
-      return DeltaView.decode(parts.last).disconnected();
+      view = DeltaView.decode(lines[2]);
     } on FormatException {
       return null;
     }
+
+    final native = store is AppendSnapshotStore;
+    var count = 0;
+    var damaged = false;
+    // Commit a batch only after every frame verifies. After a torn tail
+    // restore the last proven cursor and replace the file on next save.
+    while (native ? count + 3 < lines.length : count < _slots) {
+      final line =
+          native ? lines[count + 3] : await store.read(_slot(key, count));
+      if (line == null) break;
+      if (!native) {
+        bytes += utf8.encode(line).length;
+        if (bytes > maxBytes) return null;
+      }
+      final split = line.indexOf(':');
+      final body = line.indexOf(':', split + 1);
+      final time = split > 0 ? int.tryParse(line.substring(0, split)) : null;
+      if (time == null || body != split + 65) {
+        damaged = true;
+        break;
+      }
+      final hash = line.substring(split + 1, body);
+      final payload = line.substring(body + 1);
+      if (hash != _hash('$digest\n$time\n$payload')) {
+        damaged = true;
+        break;
+      }
+      try {
+        final frames = jsonDecode(payload);
+        if (frames is! List) throw const FormatException();
+        var next = view;
+        for (final frame in frames) {
+          if (frame is! String) throw const FormatException();
+          next = DeltaView.decode(frame, previous: next);
+        }
+        view = next;
+      } on FormatException {
+        damaged = true;
+        break;
+      }
+      digest = hash;
+      stamp = time;
+      count++;
+    }
+    final age = DateTime.now().millisecondsSinceEpoch - stamp;
+    if (age < 0 || age >= maxAge.inMilliseconds) return null;
+    if (!damaged) {
+      _head = _Head(key, trackForCache(view), digest, bytes, count);
+    }
+    return view.disconnected();
   }
 
   Future<void> save(Uri uri, DeltaView view) {
     if (!view.live) return Future.value();
     final key = _key(uri);
-    final stamp = DateTime.now().millisecondsSinceEpoch;
-    final data = view.encode();
-    final digest = _hash('$key\n$stamp\n$data');
-    final record = '$stamp\n$digest\n$data';
-    if (utf8.encode(record).length > maxBytes) return clear(uri);
-    return _enqueue(() => store.write(key, record));
+    trackForCache(view);
+    final waiting = _waiting;
+    if (waiting != null && waiting.key == key) {
+      waiting.view = view;
+      return waiting.done;
+    }
+    final job = _waiting = _Save(key, view);
+    return job.done = _enqueue(() async {
+      if (identical(_waiting, job)) _waiting = null;
+      await _persist(key, job.view);
+    });
   }
 
-  Future<void> clear(Uri uri) => _enqueue(() => store.remove(_key(uri)));
-  Future<void> _enqueue(Future<void> Function() run) {
+  Future<void> _persist(String key, DeltaView view) async {
+    final head = _head;
+    final target = store;
+    final native = target is AppendSnapshotStore;
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final token = trackForCache(view);
+    if (head != null &&
+        head.key == key &&
+        head.count < (native ? _maxLines : _slots)) {
+      final messages = messagesSince(view, head.token);
+      if (messages != null) {
+        final payload = jsonEncode(messages);
+        final digest = _hash('${head.digest}\n$stamp\n$payload');
+        final line = '$stamp:$digest:$payload';
+        final bytes = head.bytes + utf8.encode(line).length + (native ? 1 : 0);
+        if (bytes <= maxBytes) {
+          // After an uncertain write always rebase instead of appending twice.
+          _head = null;
+          if (native) {
+            await target.append(key, '\n$line', head.bytes);
+          } else {
+            await target.write(_slot(key, head.count), line);
+          }
+          cacheCommitted(view);
+          _head = _Head(key, token, digest, bytes, head.count + 1);
+          return;
+        }
+      }
+    }
+
+    // Legacy three-line snapshots remain readable. Give key/value snapshots
+    // a fresh generation so stale slots cannot match a same-millisecond save.
+    final generation =
+        native ? '$stamp' : '$stamp.${Random().nextInt(1 << 30)}';
+    final data = view.encode();
+    final digest = _hash('$key\n$generation\n$data');
+    final record = '$generation\n$digest\n$data';
+    final bytes = utf8.encode(record).length;
+    if (bytes > maxBytes) return _remove(key);
+    _head = null;
+    await target.write(key, record);
+    if (!native &&
+        (head?.key == key
+            ? head!.count > 0
+            : await target.read(_slot(key, 0)) != null)) {
+      await _dropSlots(key);
+    }
+    cacheCommitted(view);
+    _head = _Head(key, token, digest, bytes, 0);
+  }
+
+  Future<void> clear(Uri uri) {
+    _waiting = null;
+    return _enqueue(() => _remove(_key(uri)));
+  }
+
+  Future<void> _dropSlots(String key) async {
+    await Future.wait(
+        [for (var i = 0; i < _slots; i++) store.remove(_slot(key, i))]);
+  }
+
+  Future<void> _remove(String key) async {
+    _head = null;
+    await store.remove(key);
+    if (store is! AppendSnapshotStore) await _dropSlots(key);
+  }
+
+  Future<T> _enqueue<T>(Future<T> Function() run) {
     final operation = _pending.then((_) => run());
-    _pending = operation.catchError((Object _) {});
+    _pending = operation.then<void>((_) {}, onError: (Object _) {});
     return operation;
   }
+}
+
+class _Head {
+  final String key;
+  final Object token;
+  final String digest;
+  final int bytes;
+  final int count;
+  _Head(this.key, this.token, this.digest, this.bytes, this.count);
+}
+
+class _Save {
+  final String key;
+  DeltaView view;
+  late final Future<void> done;
+  _Save(this.key, this.view);
 }

@@ -1,9 +1,63 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:deltasync/deltasync.dart';
 import 'package:deltasync/deltasync_io.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test(
+      'legacy checkpoint, mixed replay, ACK and torn UTF-8 suffix recover atomically',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('ds-replay-');
+    addTearDown(() => dir.delete(recursive: true));
+    final uri = Uri.parse('wss://example.org/items');
+    ViewCache open() => ViewCache(FileSnapshotStore(dir), scope: 'tenant');
+    final lines = File('test/frames.jsonl').readAsLinesSync();
+    await open().save(uri, DeltaView.decode(lines.first));
+    final file = await dir.list().single as File;
+    final base = await file.readAsString();
+    expect(base.split('\n'), hasLength(3));
+    final cache = open();
+    final first = await cache.load(uri);
+    final replay = DeltaView.decode(lines[1], previous: first);
+    await cache.save(uri, replay);
+    final journal = await file.readAsString();
+    expect(journal, startsWith(base));
+    expect(journal.length - base.length, lessThan(1000));
+    final resume = open();
+    final restored = (await resume.load(uri))!;
+    expect(restored.rows, DeltaView.decode(lines.last).rows);
+    expect(restored.live, isFalse);
+    final ack = DeltaView.decode(
+        jsonEncode({
+          'v': 1,
+          'base': restored.revision,
+          'cursor': restored.cursor,
+          'changes': []
+        }),
+        previous: restored);
+    await resume.save(uri, ack);
+    expect(await file.readAsString(), startsWith(journal));
+    await file.writeAsBytes([10, 48, 58, 240, 159], mode: FileMode.append);
+    final recovery = open();
+    final valid = await recovery.load(uri);
+    expect(valid!.encode(), replay.encode());
+    await recovery.save(
+        uri,
+        DeltaView.decode(
+            jsonEncode({
+              'v': 1,
+              'base': valid.revision,
+              'cursor': valid.cursor,
+              'changes': []
+            }),
+            previous: valid));
+    expect((await file.readAsLines()), hasLength(3));
+    expect((await open().load(uri))!.encode(), replay.encode());
+    await file.writeAsString(journal.replaceFirst('sent', 'fake'));
+    expect((await open().load(uri))!.encode(), first!.encode());
+  });
+
   test('native append checks UTF-8 offsets and rejects a stale writer',
       () async {
     final dir = await Directory.systemTemp.createTemp('ds-append-');

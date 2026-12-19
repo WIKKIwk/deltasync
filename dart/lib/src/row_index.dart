@@ -175,6 +175,8 @@ class _Rows extends ListBase<RowData> {
   final _Order ids;
   final _RowIndex index;
   late final List<RowData> readOnly = UnmodifiableListView(this);
+  // Only enabled when this view is used for persistence.
+  List<_Step>? trail;
   _Rows(this.ids, this.index);
 
   @override

@@ -44,6 +44,45 @@ List<String> _ids(dynamic value) {
   return List<String>.from(value);
 }
 
+// Keep only wire messages between flushes. Owner tokens identify an exact
+// branch even if two independent snapshots have identical server cursors.
+// Neither the tokens nor the messages retain old row indexes.
+typedef _Step = ({Object base, String message});
+
+Object trackForCache(DeltaView view) {
+  view._state.trail ??= const [];
+  return view._state.index._owner;
+}
+
+void cacheCommitted(DeltaView view) => view._state.trail = const [];
+
+List<String>? messagesSince(DeltaView view, Object token) {
+  if (identical(view._state.index._owner, token)) return const [];
+  final trail = view._state.trail;
+  if (trail == null) return null;
+  final start = trail.indexWhere((s) => identical(s.base, token));
+  if (start < 0) return null;
+  return [for (final step in trail.skip(start)) step.message];
+}
+
+void _track(_Rows previous, _Rows next, String message) {
+  final trail = previous.trail;
+  if (trail == null) return;
+  // Bound transient storage if the app stops saving or the disk stalls.
+  var units = message.length;
+  var first = trail.length;
+  while (first > 0 && trail.length - first < 255) {
+    units += trail[first - 1].message.length;
+    if (units > 512 * 1024) break;
+    first--;
+  }
+  next.trail = [
+    ...trail.skip(first),
+    if (message.length <= 512 * 1024)
+      (base: previous.index._owner, message: message),
+  ];
+}
+
 /// Immutable ordered data. A non-live view may be restored or disconnected.
 class DeltaView {
   final _Rows _state;
@@ -169,6 +208,8 @@ class DeltaView {
         _require(removed.isEmpty && added.isEmpty);
       }
     }
-    return DeltaView._(_Rows(ids, byId), nextCursor, true);
+    final state = _Rows(ids, byId);
+    _track(previous._state, state, message);
+    return DeltaView._(state, nextCursor, true);
   }
 }
