@@ -1,0 +1,594 @@
+{
+  "offset_probe": [
+    {
+      "mode": "append",
+      "base_bytes": 1602142,
+      "offset": 12894,
+      "first21_us": 720,
+      "first21_flush_us": 621,
+      "all_us": 540,
+      "flush_by_quarter_us": [
+        319,
+        413,
+        508,
+        623
+      ]
+    },
+    {
+      "mode": "append",
+      "base_bytes": 1590946,
+      "offset": 1698,
+      "first21_us": 433,
+      "first21_flush_us": 346,
+      "all_us": 516,
+      "flush_by_quarter_us": [
+        315,
+        403,
+        501,
+        630
+      ]
+    },
+    {
+      "mode": "append",
+      "base_bytes": 1589248,
+      "offset": 0,
+      "first21_us": 376,
+      "first21_flush_us": 320,
+      "all_us": 533,
+      "flush_by_quarter_us": [
+        318,
+        408,
+        509,
+        650
+      ]
+    },
+    {
+      "mode": "append",
+      "base_bytes": 4289118,
+      "offset": 12894,
+      "first21_us": 698,
+      "first21_flush_us": 619,
+      "all_us": 520,
+      "flush_by_quarter_us": [
+        320,
+        391,
+        487,
+        641
+      ]
+    },
+    {
+      "mode": "append",
+      "base_bytes": 4277922,
+      "offset": 1698,
+      "first21_us": 450,
+      "first21_flush_us": 350,
+      "all_us": 602,
+      "flush_by_quarter_us": [
+        284,
+        544,
+        640,
+        756
+      ]
+    },
+    {
+      "mode": "append",
+      "base_bytes": 4276224,
+      "offset": 0,
+      "first21_us": 374,
+      "first21_flush_us": 317,
+      "all_us": 523,
+      "flush_by_quarter_us": [
+        318,
+        406,
+        500,
+        644
+      ]
+    },
+    {
+      "mode": "writeOnlyAppend",
+      "base_bytes": 1602142,
+      "offset": 12894,
+      "first21_us": 687,
+      "first21_flush_us": 628,
+      "all_us": 718,
+      "flush_by_quarter_us": [
+        641,
+        656,
+        636,
+        644
+      ]
+    },
+    {
+      "mode": "writeOnlyAppend",
+      "base_bytes": 1590946,
+      "offset": 1698,
+      "first21_us": 413,
+      "first21_flush_us": 343,
+      "all_us": 720,
+      "flush_by_quarter_us": [
+        632,
+        654,
+        647,
+        652
+      ]
+    },
+    {
+      "mode": "writeOnlyAppend",
+      "base_bytes": 1589248,
+      "offset": 0,
+      "first21_us": 690,
+      "first21_flush_us": 631,
+      "all_us": 729,
+      "flush_by_quarter_us": [
+        639,
+        652,
+        649,
+        659
+      ]
+    },
+    {
+      "mode": "writeOnlyAppend",
+      "base_bytes": 4289118,
+      "offset": 12894,
+      "first21_us": 724,
+      "first21_flush_us": 652,
+      "all_us": 738,
+      "flush_by_quarter_us": [
+        652,
+        656,
+        656,
+        647
+      ]
+    },
+    {
+      "mode": "writeOnlyAppend",
+      "base_bytes": 4277922,
+      "offset": 1698,
+      "first21_us": 473,
+      "first21_flush_us": 340,
+      "all_us": 764,
+      "flush_by_quarter_us": [
+        638,
+        817,
+        820,
+        839
+      ]
+    },
+    {
+      "mode": "writeOnlyAppend",
+      "base_bytes": 4276224,
+      "offset": 0,
+      "first21_us": 757,
+      "first21_flush_us": 669,
+      "all_us": 740,
+      "flush_by_quarter_us": [
+        661,
+        655,
+        657,
+        650
+      ]
+    }
+  ],
+  "before": {
+    "ref": "0b5185170750925d997f198722171340296f0206",
+    "standard": {
+      "rows": 100000,
+      "revision": 231,
+      "sdk": "3.14.0",
+      "retained_bytes": 1620381,
+      "snapshot": {
+        "n": 1,
+        "median_bytes": 1602142,
+        "total_bytes": 1602142,
+        "p50_us": [
+          80913,
+          80736,
+          82652,
+          79920,
+          84570
+        ],
+        "p95_us": [
+          80913,
+          80736,
+          82652,
+          79920,
+          84570
+        ]
+      },
+      "status": {
+        "n": 21,
+        "median_bytes": 200,
+        "total_bytes": 4187,
+        "p50_us": [
+          705,
+          732,
+          692,
+          707,
+          1157
+        ],
+        "p95_us": [
+          834,
+          803,
+          801,
+          822,
+          1472
+        ]
+      },
+      "replay32": {
+        "n": 5,
+        "median_bytes": 1339,
+        "total_bytes": 6695,
+        "p50_us": [
+          498,
+          525,
+          495,
+          493,
+          713
+        ],
+        "p95_us": [
+          626,
+          732,
+          706,
+          688,
+          985
+        ]
+      },
+      "burst": {
+        "n": 5,
+        "median_bytes": 1161,
+        "total_bytes": 5805,
+        "p50_us": [
+          620,
+          603,
+          621,
+          598,
+          1190
+        ],
+        "p95_us": [
+          929,
+          903,
+          908,
+          930,
+          1599
+        ]
+      },
+      "move": {
+        "n": 5,
+        "median_bytes": 312,
+        "total_bytes": 1552,
+        "p50_us": [
+          768,
+          797,
+          781,
+          779,
+          1140
+        ],
+        "p95_us": [
+          921,
+          907,
+          930,
+          898,
+          1261
+        ]
+      },
+      "load_us": [
+        44745,
+        42430,
+        46615,
+        42720,
+        44104
+      ],
+      "logout_us": [
+        256,
+        291,
+        287,
+        271,
+        264
+      ]
+    },
+    "sustained": {
+      "revision": 732,
+      "runs": [
+        {
+          "n": 501,
+          "p50_us": 516,
+          "p95_us": 760,
+          "median_bytes": 204,
+          "total_bytes": 102070,
+          "load_us": 52516
+        },
+        {
+          "n": 501,
+          "p50_us": 512,
+          "p95_us": 763,
+          "median_bytes": 204,
+          "total_bytes": 102070,
+          "load_us": 51735
+        },
+        {
+          "n": 501,
+          "p50_us": 511,
+          "p95_us": 763,
+          "median_bytes": 204,
+          "total_bytes": 102070,
+          "load_us": 51829
+        },
+        {
+          "n": 501,
+          "p50_us": 546,
+          "p95_us": 1085,
+          "median_bytes": 204,
+          "total_bytes": 102070,
+          "load_us": 53666
+        },
+        {
+          "n": 501,
+          "p50_us": 516,
+          "p95_us": 836,
+          "median_bytes": 204,
+          "total_bytes": 102070,
+          "load_us": 53662
+        }
+      ]
+    },
+    "restore": {
+      "base": [
+        [
+          34005,
+          43748,
+          37780,
+          32598,
+          36556
+        ],
+        [
+          35055,
+          44335,
+          38183,
+          31472,
+          35556
+        ],
+        [
+          32639,
+          42327,
+          36576,
+          29204,
+          33011
+        ]
+      ],
+      "journal": [
+        [
+          49518,
+          39811,
+          40675,
+          40710,
+          55603
+        ],
+        [
+          47599,
+          39310,
+          41308,
+          42053,
+          55545
+        ],
+        [
+          49809,
+          40500,
+          41825,
+          42199,
+          56523
+        ]
+      ]
+    }
+  },
+  "after": {
+    "ref": "c1ef7714c91d5bcb3801e400288c7807613321c6",
+    "standard": {
+      "rows": 100000,
+      "revision": 231,
+      "sdk": "3.14.0",
+      "retained_bytes": 1623871,
+      "snapshot": {
+        "n": 1,
+        "median_bytes": 1605632,
+        "total_bytes": 1605632,
+        "p50_us": [
+          79271,
+          80893,
+          80287,
+          84445,
+          79404
+        ],
+        "p95_us": [
+          79271,
+          80893,
+          80287,
+          84445,
+          79404
+        ]
+      },
+      "status": {
+        "n": 21,
+        "median_bytes": 200,
+        "total_bytes": 4187,
+        "p50_us": [
+          393,
+          393,
+          686,
+          400,
+          351
+        ],
+        "p95_us": [
+          539,
+          477,
+          1293,
+          550,
+          398
+        ]
+      },
+      "replay32": {
+        "n": 5,
+        "median_bytes": 1339,
+        "total_bytes": 6695,
+        "p50_us": [
+          572,
+          582,
+          822,
+          598,
+          571
+        ],
+        "p95_us": [
+          816,
+          814,
+          1003,
+          781,
+          803
+        ]
+      },
+      "burst": {
+        "n": 5,
+        "median_bytes": 1161,
+        "total_bytes": 5805,
+        "p50_us": [
+          815,
+          754,
+          783,
+          723,
+          650
+        ],
+        "p95_us": [
+          945,
+          1008,
+          1472,
+          962,
+          967
+        ]
+      },
+      "move": {
+        "n": 5,
+        "median_bytes": 312,
+        "total_bytes": 1552,
+        "p50_us": [
+          409,
+          425,
+          727,
+          458,
+          390
+        ],
+        "p95_us": [
+          480,
+          591,
+          1762,
+          508,
+          502
+        ]
+      },
+      "load_us": [
+        40763,
+        41591,
+        52727,
+        40868,
+        40923
+      ],
+      "logout_us": [
+        267,
+        259,
+        342,
+        242,
+        223
+      ]
+    },
+    "sustained": {
+      "revision": 732,
+      "runs": [
+        {
+          "n": 501,
+          "p50_us": 500,
+          "p95_us": 757,
+          "median_bytes": 204,
+          "total_bytes": 102070,
+          "load_us": 53240
+        },
+        {
+          "n": 501,
+          "p50_us": 509,
+          "p95_us": 772,
+          "median_bytes": 204,
+          "total_bytes": 102070,
+          "load_us": 52930
+        },
+        {
+          "n": 501,
+          "p50_us": 501,
+          "p95_us": 759,
+          "median_bytes": 204,
+          "total_bytes": 102070,
+          "load_us": 52351
+        },
+        {
+          "n": 501,
+          "p50_us": 497,
+          "p95_us": 737,
+          "median_bytes": 204,
+          "total_bytes": 102070,
+          "load_us": 53614
+        },
+        {
+          "n": 501,
+          "p50_us": 488,
+          "p95_us": 703,
+          "median_bytes": 204,
+          "total_bytes": 102070,
+          "load_us": 56592
+        }
+      ]
+    },
+    "restore": {
+      "base": [
+        [
+          33801,
+          42548,
+          40223,
+          33456,
+          36966
+        ],
+        [
+          32502,
+          42635,
+          37418,
+          29393,
+          34631
+        ],
+        [
+          32397,
+          41720,
+          36015,
+          28988,
+          32703
+        ]
+      ],
+      "journal": [
+        [
+          47989,
+          39811,
+          42602,
+          41745,
+          56868
+        ],
+        [
+          48558,
+          38727,
+          43170,
+          44320,
+          63430
+        ],
+        [
+          46499,
+          38699,
+          40555,
+          40612,
+          54777
+        ]
+      ]
+    }
+  }
+}
