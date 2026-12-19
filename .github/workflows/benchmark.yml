@@ -1,0 +1,18 @@
+name: Short PostgreSQL and WebSocket benchmark
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compile optimized benchmark
+        run: cargo build --locked --release --features postgres --example benchmark
+      - name: Measure one isolated feed
+        timeout-minutes: 2
+        run: bash examples/benchmark/run.sh
