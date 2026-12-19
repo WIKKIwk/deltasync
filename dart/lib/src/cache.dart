@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' show Random;
 import 'package:crypto/crypto.dart';
+import 'checksum.dart' if (dart.library.ffi) 'checksum_native.dart';
 import 'view.dart';
 
 /// Implement with an application store, or import deltasync_io.dart on native.
@@ -74,16 +75,20 @@ class ViewCache {
     if (_failedClears.contains(key)) return null;
     final data = await store.read(key);
     if (data == null || data.length > maxBytes) return null;
-    var bytes = utf8.encode(data).length;
-    if (bytes > maxBytes) return null;
     final lines = data.split('\n');
     if (lines.length < 3 || lines.length > 3 + _maxLines) return null;
     final initial = int.tryParse(lines.first.split('.').first);
     var digest = lines[1];
-    if (initial == null ||
-        digest != _hash('$key\n${lines.first}\n${lines[2]}')) {
-      return null;
+    if (initial == null || digest.length != key.length) return null;
+    // Both the scoped key in the checksum input and the verified digest
+    // in the file are 64 ASCII bytes. Reuse the encoded checkpoint length.
+    final input = '$key\n${lines.first}\n${lines[2]}';
+    final encoded = utf8.encode(input);
+    var bytes = encoded.length;
+    if (lines.length > 3) {
+      bytes += utf8.encode(data.substring(input.length)).length;
     }
+    if (bytes > maxBytes || digest != checkpointDigest(encoded)) return null;
     var stamp = initial;
     late DeltaView view;
     try {
@@ -205,7 +210,7 @@ class ViewCache {
         }
       }
     }
-    final digest = _hash('$key\n$generation\n$data');
+    final digest = checkpointDigest(utf8.encode('$key\n$generation\n$data'));
     final record = '$generation\n$digest\n$data';
     _head = null;
     await target.write(key, record);
