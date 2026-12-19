@@ -1,0 +1,24 @@
+# Extraction map
+
+Read-only reference points: ERP da628450 and Mobile V2 53fba9b0.
+This is a standalone protocol. Never require either checkout at build time.
+
+| Decision | Reference | Boundary |
+| --- | --- | --- |
+| Reuse | production_maps/sequence_delta.rs and core/realtime/sequence_delta.dart | Copy and literal ranges over immutable, unique UTF-8 IDs. Preserve the paired fingerprint and tests. |
+| Generalize | live_feed.rs, live_hub.rs, live_delta_parts/delivery.rs | One authorized view per feed, bounded history, exact cursors, recovery by snapshot. Share prepared frames across subscribers. |
+| Generalize | page_live.rs, order_page_list.rs | The host supplies an ordered list of JSON objects. A page or filtered window is its own view. Keep field changes separate from list membership. |
+| Generalize | snapshot_cache.dart, order_page_cache.dart, worker_queue_warm_store.dart | Display a scoped baseline immediately. Only a matching server response confirms freshness. Keep transport independent from cache storage. |
+| Keep in host | queue policies, scheduling barriers, permissions, database writes, account selection, metrics, colors, training, printers | The host authorizes the view and publishes committed state. Never infer permission from a cache key or client-supplied filter. |
+
+## First integration gate
+
+Use a queue unrelated to manufacturing. Mount one Rust feed on an existing Axum router and consume it from Dart with a single subscription. Prove first load, a status edit, reordering, reconnect, stale history and scope isolation. Verify Rust output using the actual Dart decoder. Keep the database and UI framework optional.
+
+## Deferred until this gate works
+
+- Automated database invalidation and projection sharing across distinct feeds.
+- Multiple paginated windows per socket, background prefetch and optimistic write receipts.
+- Load benchmarks and comparisons with full snapshots at equal compression and workload.
+
+Wire compatibility with Accord and its production uptime do not transfer to the extracted code.

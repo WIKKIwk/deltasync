@@ -1,0 +1,6 @@
+/target/
+.dart_tool/
+.pub/
+build/
+.DS_Store
+*.snapshot
