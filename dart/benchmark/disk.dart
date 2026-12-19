@@ -23,7 +23,9 @@ class _Meter extends FileSnapshotStore {
 }
 
 Future<void> main(List<String> args) async {
-  final dir = await Directory(args.single).createTemp('ds-disk-');
+  final profile = args.contains('--restore');
+  final dir = await Directory(args.where((s) => s != '--restore').single)
+      .createTemp('ds-disk-');
   try {
     final store = _Meter(dir);
     final uri = Uri.parse('wss://benchmark.invalid/items');
@@ -69,7 +71,36 @@ Future<void> main(List<String> args) async {
       view = DeltaView.decode(replay(view.revision, changes), previous: view);
     }
 
+    // Open a new store and cache each time. Check all rows after the timer,
+    // and time the first incremental edit to expose deferred indexing work.
+    Future<void> restores(String name) async {
+      final expected = view.encode();
+      final probe = replay(view.revision, [status(0, -1)]);
+      final times = <int>[], edits = <int>[];
+      for (var i = 0; i < 5; i++) {
+        final reader = ViewCache(FileSnapshotStore(dir), scope: 'benchmark');
+        elapsed
+          ..reset()
+          ..start();
+        final restored = (await reader.load(uri))!;
+        elapsed.stop();
+        times.add(elapsed.elapsedMicroseconds);
+        elapsed
+          ..reset()
+          ..start();
+        final updated = DeltaView.decode(probe, previous: restored);
+        elapsed.stop();
+        edits.add(elapsed.elapsedMicroseconds);
+        verify(!restored.live &&
+            updated.revision == view.revision + 1 &&
+            updated.rows[name == 'base' ? 0 : 1]['status'] == -1 &&
+            restored.encode() == expected);
+      }
+      metrics[name] = {'restore_us': times, 'first_edit_us': edits};
+    }
+
     await measure('snapshot', 1, (_) {});
+    if (profile) await restores('base');
     await measure(
         'status', 21, (i) => apply([status((7919 * i) % size, i + 1)]));
     await measure('replay32', 5,
@@ -107,6 +138,7 @@ Future<void> main(List<String> args) async {
     verify(restored != null &&
         !restored.live &&
         restored.encode() == view.encode());
+    if (profile) await restores('journal');
     final client = DeltaSync(uri, cache: cache);
     elapsed
       ..reset()
