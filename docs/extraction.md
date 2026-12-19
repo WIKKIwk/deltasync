@@ -23,6 +23,6 @@ An optional SQLx listener either refreshes individual integer, UUID or text IDs 
 
 - Projection sharing across distinct feeds.
 - Multiple paginated windows per socket, background prefetch and optimistic write receipts.
-- Load benchmarks and comparisons with full snapshots at equal compression and workload.
+- Sustained load tests and comparisons with full snapshots at equal compression and workload. The [short benchmark](benchmark.md) covers a single shared feed.
 
 Wire compatibility with Accord and its production uptime do not transfer to the extracted code.

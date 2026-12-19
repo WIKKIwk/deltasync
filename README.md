@@ -152,4 +152,6 @@ Run `cargo test --locked --all-targets` and `cargo clippy --locked --all-targets
 
 Run `cargo test --locked --all-features --all-targets` for local adapter coverage. The nine ignored database tests run separately via the manual [PostgreSQL workflow](.github/workflows/postgres.yml) against a disposable PostgreSQL 18 service. One test disconnects its own listener to exercise recovery.
 
+The [short benchmark](docs/benchmark.md) measures a 100,000-row feed with 2,000 simultaneous WebSocket clients resuming from a cached snapshot. The report includes CPU, memory, SQL, payload bytes and delivery percentiles.
+
 This preview has no shared history across processes, multiplexed pagination, offline write queue or optimistic ACK tracking. Its throughput and reliability under production load have not been established.
