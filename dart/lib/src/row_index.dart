@@ -5,14 +5,20 @@ part of 'view.dart';
 class _RowIndex {
   final _owner = Object();
   _Page? _root;
+  _Slots _slots;
+  int _next = 0;
+  _Vacancy? _free;
   int length = 0;
 
-  _RowIndex();
+  _RowIndex() : _slots = _Slots(Object());
   _RowIndex.fork(_RowIndex base)
       : _root = base._root,
+        _slots = base._slots,
+        _next = base._next,
+        _free = base._free,
         length = base.length;
 
-  RowData? operator [](String id) {
+  _Key? key(String id) {
     var page = _root;
     var hash = id.hashCode;
     while (page is _Branch) {
@@ -22,18 +28,42 @@ class _RowIndex {
     return (page as _Bucket?)?.rows[id];
   }
 
-  bool containsKey(String id) => this[id] != null;
+  bool containsKey(String id) => key(id) != null;
 
-  void put(String id, RowData value) {
-    _root = _write(_root, id.hashCode, 0, id, value);
+  RowData at(_Key key) => _slots.read(key.slot);
+
+  _Key add(String id, RowData row) {
+    _require(!containsKey(id));
+    final slot = _free?.slot ?? _next++;
+    _free = _free?.next;
+    if (slot == _slots.capacity) {
+      _slots = _Slots(_owner, _slots.shift + _bits)..items[0] = _slots;
+    }
+    final entry = _Key(id, slot);
+    _root = _write(_root, id.hashCode, 0, id, entry);
+    update(entry, row);
+    return entry;
+  }
+
+  void update(_Key key, RowData row) {
+    _slots = _slots.write(_owner, key.slot, row);
   }
 
   void remove(String id) {
-    _require(containsKey(id));
+    final entry = key(id);
+    if (entry == null) throw const FormatException('Unknown row');
     _root = _write(_root, id.hashCode, 0, id, null);
+    if (length == 0) {
+      _slots = _Slots(_owner);
+      _next = 0;
+      _free = null;
+    } else {
+      _slots = _slots.write(_owner, entry.slot, null);
+      _free = _Vacancy(entry.slot, _free);
+    }
   }
 
-  _Page? _write(_Page? page, int hash, int shift, String id, RowData? value) {
+  _Page? _write(_Page? page, int hash, int shift, String id, _Key? value) {
     if (page is _Branch) {
       final branch = page.owner == _owner ? page : _Branch.copy(_owner, page);
       final slot = (hash >>> shift) & _mask;
@@ -80,7 +110,7 @@ sealed class _Page {
 }
 
 class _Bucket extends _Page {
-  final Map<String, RowData> rows;
+  final Map<String, _Key> rows;
   _Bucket(super.owner) : rows = {};
   _Bucket.copy(super.owner, _Bucket base) : rows = Map.of(base.rows);
 }
@@ -92,9 +122,57 @@ class _Branch extends _Page {
       : children = List.of(base.children, growable: false);
 }
 
+// Locations stay stable across moves. Sequential UI and serialization reads
+// go straight to a dense page, without a string lookup per row.
+class _Key {
+  final String id;
+  final int slot;
+  _Key(this.id, this.slot);
+}
+
+class _Vacancy {
+  final int slot;
+  final _Vacancy? next;
+  _Vacancy(this.slot, this.next);
+}
+
+class _Slots {
+  final Object owner;
+  final int shift;
+  final List<Object?> items;
+
+  _Slots(this.owner, [this.shift = 0]) : items = List.filled(_width, null);
+  _Slots.copy(this.owner, _Slots base)
+      : shift = base.shift,
+        items = List.of(base.items, growable: false);
+
+  int get capacity => 1 << (shift + _bits);
+
+  RowData read(int slot) {
+    var page = this;
+    while (page.shift != 0) {
+      page = page.items[(slot >>> page.shift) & _mask] as _Slots;
+    }
+    return page.items[slot & _mask] as RowData;
+  }
+
+  _Slots write(Object token, int slot, RowData? row) {
+    final page = token == owner ? this : _Slots.copy(token, this);
+    final offset = (slot >>> shift) & _mask;
+    if (shift == 0) {
+      page.items[offset] = row;
+    } else {
+      final child =
+          page.items[offset] as _Slots? ?? _Slots(token, shift - _bits);
+      page.items[offset] = child.write(token, slot, row);
+    }
+    return page;
+  }
+}
+
 // Indexed access stays lazy. A previous DeltaView retains its own root.
 class _Rows extends ListBase<RowData> {
-  final List<String> ids;
+  final List<_Key> ids;
   final _RowIndex index;
   late final List<RowData> readOnly = UnmodifiableListView(this);
   _Rows(this.ids, this.index);
@@ -102,7 +180,7 @@ class _Rows extends ListBase<RowData> {
   @override
   int get length => ids.length;
   @override
-  RowData operator [](int i) => index[ids[i]]!;
+  RowData operator [](int i) => index.at(ids[i]);
   @override
   void operator []=(int i, RowData value) =>
       throw UnsupportedError('Read-only');

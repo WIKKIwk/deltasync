@@ -10,11 +10,20 @@ void _require(bool ok) {
   if (!ok) throw const FormatException('Invalid DeltaSync frame');
 }
 
+// Only called on private jsonDecode output. Wrap its containers directly,
+// recursively protecting nested data before any view can escape.
 dynamic _freeze(dynamic value) {
-  if (value is List) return List.unmodifiable(value.map(_freeze));
-  if (value is Map<String, dynamic>) {
-    return Map<String, dynamic>.unmodifiable(
-        value.map((k, v) => MapEntry(k, _freeze(v))));
+  if (value is List) {
+    for (var i = 0; i < value.length; i++) {
+      value[i] = _freeze(value[i]);
+    }
+    return UnmodifiableListView<dynamic>(value);
+  }
+  if (value is RowData) {
+    value.forEach((key, child) {
+      if (child is Map || child is List) value[key] = _freeze(child);
+    });
+    return UnmodifiableMapView<String, dynamic>(value);
   }
   return value;
 }
@@ -64,14 +73,13 @@ class DeltaView {
         throw const FormatException('Invalid snapshot');
       }
       final index = _RowIndex();
-      final ids = <String>[];
+      final ids = <_Key>[];
       for (final row in rows) {
         final id = _map(row)['id'];
-        if (id is! String || id.isEmpty || index.containsKey(id)) {
+        if (id is! String || id.isEmpty) {
           throw const FormatException('Invalid snapshot ID');
         }
-        ids.add(id);
-        index.put(id, _freeze(row) as RowData);
+        ids.add(index.add(id, _freeze(row) as RowData));
       }
       return DeltaView._(_Rows(ids, index), nextCursor, true);
     }
@@ -100,17 +108,24 @@ class DeltaView {
       final removed = <String>{};
       if (change.containsKey('remove')) {
         for (final id in _ids(change['remove'])) {
-          byId.remove(id);
-          removed.add(id);
+          _require(removed.add(id) && byId.containsKey(id));
         }
       }
+      final added = <String>{};
       if (change.containsKey('add')) {
         _map(change['add']).forEach((id, row) {
-          _require(
-              id.isNotEmpty && !byId.containsKey(id) && _map(row)['id'] == id);
-          byId.put(id, _freeze(row) as RowData);
-          removed.remove(id);
+          _require(id.isNotEmpty && _map(row)['id'] == id);
+          final frozen = _freeze(row) as RowData;
+          if (removed.remove(id)) {
+            byId.update(byId.key(id)!, frozen);
+          } else {
+            byId.add(id, frozen);
+            added.add(id);
+          }
         });
+      }
+      for (final id in removed) {
+        byId.remove(id);
       }
       final sets =
           change.containsKey('set') ? _map(change['set']) : <String, dynamic>{};
@@ -118,8 +133,9 @@ class DeltaView {
           ? _map(change['unset'])
           : <String, dynamic>{};
       for (final id in {...sets.keys, ...unsets.keys}) {
-        _require(byId.containsKey(id));
-        final row = Map.of(byId[id]!);
+        final key = byId.key(id);
+        if (key == null) throw const FormatException('Unknown row');
+        final row = Map.of(byId.at(key));
         if (unsets.containsKey(id)) {
           final fields = unsets[id];
           if (fields is! List) throw const FormatException('Fields expected');
@@ -134,22 +150,25 @@ class DeltaView {
           _require(!values.containsKey('id'));
           values.forEach((key, value) => row[key] = _freeze(value));
         }
-        byId.put(id, Map.unmodifiable(row));
+        byId.update(key, UnmodifiableMapView(row));
       }
+      final List<String> order;
       if (change.containsKey('edit')) {
         _require(!change.containsKey('order'));
-        ids = applySequenceEdit(ids, change['edit']);
+        order = applySequenceEdit(
+            ids.map((key) => key.id).toList(), change['edit']);
       } else if (change.containsKey('order')) {
-        ids = _ids(change['order']);
+        order = _ids(change['order']);
       } else {
-        // Field edits cannot change membership. A remove followed by an
-        // add of the same ID also keeps its original position.
-        _require(removed.isEmpty && ids.length == byId.length);
+        _require(removed.isEmpty && added.isEmpty);
         continue;
       }
-      _require(ids.length == byId.length &&
-          ids.toSet().length == ids.length &&
-          ids.every(byId.containsKey));
+      _require(
+          order.length == byId.length && order.toSet().length == order.length);
+      ids = [
+        for (final id in order)
+          byId.key(id) ?? (throw const FormatException('Unknown row'))
+      ];
     }
     return DeltaView._(_Rows(ids, byId), nextCursor, true);
   }

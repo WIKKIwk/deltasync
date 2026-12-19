@@ -19,6 +19,60 @@ DeltaView apply(DeltaView view, List<RowData> changes) => DeltaView.decode(
     previous: view);
 
 void main() {
+  test('slot growth, removal, reuse and reset preserve held snapshots', () {
+    final initial = snapshot(List.generate(
+        32,
+        (i) => {
+              'id': 'k$i',
+              'obj': {
+                'list': [i]
+              },
+            }));
+    final keys = [for (var i = 0; i < 32; i++) 'k$i'];
+    final grown = apply(initial, [
+      {
+        'add': {
+          'x': {'id': 'x'}
+        },
+        'order': [...keys, 'x']
+      },
+      {
+        'remove': ['k0'],
+        'order': [...keys.skip(1), 'x']
+      },
+    ]);
+    final reused = apply(grown, [
+      {
+        'add': {
+          'y': {'id': 'y'}
+        },
+        'order': ['y', ...keys.skip(1), 'x']
+      }
+    ]);
+    final reset = apply(reused, [
+      {
+        'remove': [for (final row in reused.rows) row['id']],
+        'order': []
+      },
+      {
+        'add': {
+          'only': {'id': 'only'}
+        },
+        'order': ['only']
+      },
+    ]);
+    expect(reset.rows.single['id'], 'only');
+    expect(reused.rows.first['id'], 'y');
+    expect(grown.rows.first['id'], 'k1');
+    expect(initial.rows.first['id'], 'k0');
+    expect(initial.rows[1], same(reused.rows[1]));
+    expect(() => initial.rows.first['obj']['list'][0] = 99,
+        throwsUnsupportedError);
+    expect(() => initial.cursor['epoch'][0] = 0, throwsUnsupportedError);
+    expect(() => reused.rows[-1], throwsRangeError);
+    expect(() => reused.rows[reused.rows.length], throwsRangeError);
+  });
+
   test('field replay shares untouched rows and keeps branches immutable', () {
     final initial = snapshot(List.generate(4000, (i) => {'id': 'k$i', 'a': 0}));
     final updates = List.generate(
