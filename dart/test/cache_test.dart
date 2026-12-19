@@ -145,6 +145,51 @@ void main() {
     expect((await open().load(uri))!.encode(), first!.encode());
   });
 
+  test('old hex journal resumes with new records and stops at a corrupt suffix',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('ds-hex-');
+    addTearDown(() => dir.delete(recursive: true));
+    final uri = Uri.parse('wss://example.org/orders');
+    ViewCache open() => ViewCache(FileSnapshotStore(dir), scope: 'tenant');
+    final lines = File('test/frames.jsonl').readAsLinesSync();
+    await open().save(uri, DeltaView.decode(lines.first));
+    final file = await dir.list().single as File;
+    final base = await file.readAsString();
+    final previous = base.split('\n')[1];
+    final time = DateTime.now().millisecondsSinceEpoch;
+    final payload = jsonEncode([lines[1]]);
+    final digest = sha256.convert(utf8.encode('$previous\n$time\n$payload'));
+    final legacy = '$base\n$time:$digest:$payload';
+    await file.writeAsString(legacy);
+    final cache = open();
+    final verified = (await cache.load(uri))!;
+    expect(verified.rows, DeltaView.decode(lines.last).rows);
+    final next = DeltaView.decode(
+        jsonEncode({
+          'v': 1,
+          'cursor': {...verified.cursor, 'rev': verified.revision + 1},
+          'base': verified.revision,
+          'changes': [
+            {
+              'set': {
+                'parcel-0': {'status': 'updated'}
+              }
+            }
+          ]
+        }),
+        previous: verified);
+    await cache.save(uri, next);
+    final mixed = await file.readAsString();
+    expect(mixed, startsWith('$legacy\n'));
+    final hash = mixed.split('\n').last.split(':')[1];
+    expect(base64Decode(hash), hasLength(32));
+    expect((await open().load(uri))!.encode(), next.encode());
+    await file.writeAsString(mixed.replaceFirst('updated', 'altered'));
+    expect((await open().load(uri))!.encode(), verified.encode());
+    await file.writeAsString(mixed.replaceFirst(hash, 'short'));
+    expect((await open().load(uri))!.encode(), verified.encode());
+  });
+
   test('native append checks UTF-8 offsets and rejects a stale writer',
       () async {
     final dir = await Directory.systemTemp.createTemp('ds-append-');

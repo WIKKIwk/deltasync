@@ -40,6 +40,11 @@ class ViewCache {
     }
   }
   String _hash(String text) => sha256.convert(utf8.encode(text)).toString();
+  // Keep the full SHA-256 digest. New journal lines use 44 characters
+  // instead of 64. The checkpoint and storage keys retain their hex form.
+  String _journalHash(String text) =>
+      base64Encode(sha256.convert(utf8.encode(text)).bytes);
+
   String _key(Uri uri) => _hash(jsonEncode([
         1,
         uri.scheme,
@@ -50,7 +55,7 @@ class ViewCache {
         scope
       ]));
 
-  // Native stores append in one file. Deterministic key/value slots allow
+  // Native stores append a logical journal. Deterministic key/value slots allow
   // logout to erase every record even if a slot is missing or corrupt.
   static const _slots = 128;
   static const _maxLines = 4096;
@@ -103,13 +108,15 @@ class ViewCache {
       final split = line.indexOf(':');
       final body = line.indexOf(':', split + 1);
       final time = split > 0 ? int.tryParse(line.substring(0, split)) : null;
-      if (time == null || body != split + 65) {
+      final legacy = body == split + 65;
+      if (time == null || (!legacy && body != split + 45)) {
         damaged = true;
         break;
       }
       final hash = line.substring(split + 1, body);
       final payload = line.substring(body + 1);
-      if (hash != _hash('$digest\n$time\n$payload')) {
+      final input = '$digest\n$time\n$payload';
+      if (hash != (legacy ? _hash(input) : _journalHash(input))) {
         damaged = true;
         break;
       }
@@ -158,7 +165,7 @@ class ViewCache {
         head.count < (native ? _maxLines : _slots)) {
       final payload = journalSince(view, head.token);
       if (payload != null) {
-        final digest = _hash('${head.digest}\n$stamp\n$payload');
+        final digest = _journalHash('${head.digest}\n$stamp\n$payload');
         final line = '$stamp:$digest:$payload';
         final bytes = head.bytes + utf8.encode(line).length + (native ? 1 : 0);
         if (bytes <= maxBytes) {
