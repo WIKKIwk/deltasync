@@ -109,7 +109,7 @@ impl PgSource {
             }
             timeout(READ_TIMEOUT, async {
                 if let Some(order) = self.order.as_ref().filter(|_| keyed) {
-                    order.refresh(self, &mut listener, feed, &ids).await
+                    order.refresh(self, &mut listener, feed, &mut ids).await
                 } else {
                     feed.publish(self.load(&mut listener).await?)?;
                     Ok::<_, Error>(())

@@ -336,6 +336,25 @@ async fn keyed_refresh_skips_untouched_rows_and_refills_only_missing_slots() {
         .unwrap()
         .unwrap();
     assert_eq!(rows()[0]["val"], 2);
+
+    // Simulate seeing id 3's move in the database before its hint arrives.
+    // It must not count as a new replacement for the deleted id 1.
+    sqlx::raw_sql(&format!(
+        "DELETE FROM {table} WHERE id=1;
+        UPDATE {table} SET priority=4 WHERE id=3"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    source.notify_id(&pool, 1).await.unwrap();
+    timeout(Duration::from_secs(4), updates.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        rows(),
+        json!([{"id":"3","priority":4,"val":10},{"id":"4","priority":4,"val":2}])
+    );
     drop(feed);
     sqlx::query(&format!("DROP TABLE {table}"))
         .execute(&pool)

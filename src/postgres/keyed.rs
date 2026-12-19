@@ -103,21 +103,59 @@ impl Order {
         })
     }
 
+    pub(super) async fn refresh(
+        &self,
+        source: &PgSource,
+        db: &mut sqlx::postgres::PgListener,
+        feed: &Feed,
+        ids: &mut BTreeSet<i64>,
+    ) -> Result<(), Error> {
+        loop {
+            let edge = self.boundary(feed, ids);
+            let rows = self.fetch(source, &mut *db, edge, ids).await?;
+            if self.limit.is_some() && Self::include_moved(feed, ids, &rows) {
+                continue;
+            }
+            return self.apply(feed, ids, rows);
+        }
+    }
+
+    // A later commit may already have moved a cached row beyond the boundary
+    // while its notification is still queued. Count it as touched and retry
+    // before publishing. Each retry adds at least one previously cached ID.
+    fn include_moved(feed: &Feed, ids: &mut BTreeSet<i64>, rows: &[Value]) -> bool {
+        let mut candidates = rows
+            .iter()
+            .filter_map(|row| row["id"].as_i64())
+            .filter(|id| !ids.contains(id))
+            .peekable();
+        if candidates.peek().is_none() {
+            return false;
+        }
+        let state = feed.state.lock().unwrap();
+        let moved: Vec<_> = candidates
+            .filter(|id| state.view.rows.contains_key(&id.to_string()))
+            .collect();
+        let retry = !moved.is_empty();
+        ids.extend(moved);
+        retry
+    }
+
     /// Fetch touched keys and any necessary replacements in one MVCC
     /// snapshot. A zero LIMIT skips the tail even on a full window.
-    pub(super) async fn refresh<'e>(
+    async fn fetch<'e>(
         &self,
         source: &PgSource,
         db: impl Executor<'e, Database = Postgres>,
-        feed: &Feed,
+        edge: Option<Boundary>,
         ids: &BTreeSet<i64>,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<Value>, Error> {
         let mut args = source.args.clone();
         args.add(ids.iter().copied().collect::<Vec<_>>())
             .map_err(sqlx::Error::Encode)?;
         let n = args.len();
         let select = &source.select;
-        let sql = if let Some(edge) = self.boundary(feed, ids) {
+        let sql = if let Some(edge) = edge {
             let rank = quote(&self.column)?;
             for value in [edge.rank, edge.id, edge.affected] {
                 args.add(value).map_err(sqlx::Error::Encode)?;
@@ -147,7 +185,7 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
         let rows = sqlx::query_scalar_with::<_, Value, _>(&sql, args)
             .fetch_all(db)
             .await?;
-        self.apply(feed, ids, rows)
+        Ok(rows)
     }
 
     fn apply(&self, feed: &Feed, ids: &BTreeSet<i64>, mut rows: Vec<Value>) -> Result<(), Error> {
@@ -248,6 +286,20 @@ mod tests {
                 .is_err()
         );
         assert_eq!(feed.sync(None).text, before.text);
+    }
+
+    #[test]
+    fn refilling_with_a_cached_row_expands_the_batch_once() {
+        let feed = Feed::new(vec![
+            json!({"id":"1","priority":1}),
+            json!({"id":"2","priority":2}),
+        ])
+        .unwrap();
+        let mut ids = BTreeSet::from([1]);
+        let rows = vec![row(2, 3), row(4, 4)];
+        assert!(Order::include_moved(&feed, &mut ids, &rows));
+        assert_eq!(ids, BTreeSet::from([1, 2]));
+        assert!(!Order::include_moved(&feed, &mut ids, &rows));
     }
 
     #[test]
