@@ -39,13 +39,12 @@ DeltaView decodeCheckpoint(String data) {
   final blocks = jsonDecode(data) as List;
   _require(blocks.length >= 3);
   final cursor = _checkedCursor(blocks[0], blocks[1]);
-  final index = _RowIndex();
-  final ids = <_Key>[];
+  final builder = _SnapshotBuilder();
   for (var b = 2; b < blocks.length; b++) {
     final block = blocks[b];
     if (block is RowData) {
       final id = _snapshotId(block['id']);
-      ids.add(index.add(id, _freeze(block) as RowData));
+      builder.add(id, _freeze(block) as RowData);
       continue;
     }
     if (block is! List ||
@@ -76,10 +75,10 @@ DeltaView decodeCheckpoint(String data) {
     }
     for (var i = 0; i < values.length; i += width) {
       final id = _snapshotId(values[i + idColumn]);
-      ids.add(index.add(id, _BlockRow(columns, values, i)));
+      builder.add(id, _BlockRow(columns, values, i));
     }
   }
-  return DeltaView._(_Rows(_Order.from(ids), index), cursor, true);
+  return DeltaView._(builder.finish(), cursor, true);
 }
 
 // Expose the same immutable Map interface without materializing a hash

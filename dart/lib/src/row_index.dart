@@ -1,5 +1,51 @@
 part of 'view.dart';
 
+// A checkpoint has dense, ordered slots. Populate its pages in order, then
+// distribute keys directly to the leaves of the normal copy-on-write index.
+// No temporary index or previous snapshot is retained after publication.
+class _SnapshotBuilder {
+  final _index = _RowIndex();
+  final _keys = <_Key>[];
+
+  void add(String id, RowData row) {
+    _keys.add(_index._allocate(id, row));
+  }
+
+  _Rows finish() {
+    final count = _keys.length;
+    if (count == 0) return _Rows(_Order(null), _index);
+    // Choose whole radix levels, keeping leaves small for future edits.
+    var width = 1;
+    while (count > width * _width * 2) {
+      width *= _width;
+    }
+    final pages = List<_Page?>.filled(width, null);
+    for (final key in _keys) {
+      final i = key.id.hashCode & (width - 1);
+      final bucket = (pages[i] ??= _Bucket(_index._owner)) as _Bucket;
+      final before = bucket.rows.length;
+      bucket.rows[key.id] = key;
+      _require(bucket.rows.length != before);
+    }
+    // Traversal consumes low hash bits first. Fold the high bits first,
+    // reusing the front of the leaf array for each set of parent pages.
+    while (width > 1) {
+      width = width >>> _bits;
+      for (var i = 0; i < width; i++) {
+        final branch = _Branch(_index._owner);
+        for (var j = 0; j < _width; j++) {
+          branch.children[j] = pages[i + j * width];
+        }
+        pages[i] = branch;
+      }
+    }
+    _index
+      .._root = pages.first
+      ..length = count;
+    return _Rows(_Order.from(_keys), _index);
+  }
+}
+
 // Each decode gets a fresh owner token. Only pages touched by this batch
 // are copied. Tokens never point back to an older view or to the index.
 class _RowIndex {
@@ -34,13 +80,18 @@ class _RowIndex {
 
   _Key add(String id, RowData row) {
     _require(!containsKey(id));
+    final entry = _allocate(id, row);
+    _root = _write(_root, id.hashCode, 0, id, entry);
+    return entry;
+  }
+
+  _Key _allocate(String id, RowData row) {
     final slot = _free?.slot ?? _next++;
     _free = _free?.next;
     if (slot == _slots.capacity) {
       _slots = _Slots(_owner, _slots.shift + _bits)..items[0] = _slots;
     }
     final entry = _Key(id, slot);
-    _root = _write(_root, id.hashCode, 0, id, entry);
     update(entry, row);
     return entry;
   }

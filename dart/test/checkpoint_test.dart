@@ -10,6 +10,50 @@ DeltaView snapshot(List<RowData> rows) =>
     DeltaView.decode(jsonEncode({'v': 1, 'cursor': cursor, 'rows': rows}));
 
 void main() {
+  test('bulk indexes support lookup, growth and slot reuse across radix levels',
+      () {
+    for (final size in [32, 64, 65, 2048, 2049, 65537]) {
+      final ids = List.generate(size, (i) => 'sku-$i');
+      final original = snapshot([
+        for (final id in ids) {'id': id}
+      ]);
+      final restored = decodeCheckpoint(encodeCheckpoint(original));
+      final middle = size ~/ 2;
+      final order = [...ids, 'new']..[middle] = 'replacement';
+      final next = DeltaView.decode(
+          jsonEncode({
+            'v': 1,
+            'base': 6,
+            'cursor': {...cursor, 'rev': 7},
+            'changes': [
+              {
+                'remove': [ids[middle]],
+                'add': {
+                  'replacement': {'id': 'replacement'},
+                  'new': {'id': 'new'}
+                },
+                'set': {
+                  ids.last: {'status': 'done'}
+                },
+                'order': order,
+              }
+            ]
+          }),
+          previous: restored);
+      expect(next.rows.map((r) => r['id']), orderedEquals(order));
+      expect(next.rows[size - 1]['status'], 'done');
+      expect(restored.rows[middle]['id'], ids[middle]);
+      expect(restored.rows.last.containsKey('status'), isFalse);
+      expect(next.rows.first, same(restored.rows.first));
+    }
+    expect(
+        () => snapshot([
+              for (var i = 0; i < 2050; i++) {'id': 'sku-$i'},
+              {'id': 'sku-0'}
+            ]),
+        throwsFormatException);
+  });
+
   test(
       'blocks keep field order, missing and null values and deeply immutable JSON',
       () {

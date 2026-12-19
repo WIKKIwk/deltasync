@@ -127,13 +127,12 @@ class DeltaView {
       if (rows is! List || frame.containsKey('changes')) {
         throw const FormatException('Invalid snapshot');
       }
-      final index = _RowIndex();
-      final ids = <_Key>[];
+      final builder = _SnapshotBuilder();
       for (final row in rows) {
         final id = _snapshotId(_map(row)['id']);
-        ids.add(index.add(id, _freeze(row) as RowData));
+        builder.add(id, _freeze(row) as RowData);
       }
-      return DeltaView._(_Rows(_Order.from(ids), index), nextCursor, true);
+      return DeltaView._(builder.finish(), nextCursor, true);
     }
     final changes = frame['changes'];
     if (previous == null ||
