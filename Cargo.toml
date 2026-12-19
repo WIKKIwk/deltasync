@@ -29,3 +29,7 @@ tokio-tungstenite = "0.29"
 [[example]]
 name = "parcels"
 required-features = ["axum"]
+
+[[example]]
+name = "postgres"
+required-features = ["postgres", "axum"]

@@ -15,9 +15,13 @@ This is a standalone protocol. Never require either checkout at build time.
 
 Use a queue unrelated to manufacturing. Mount one Rust feed on an existing Axum router and consume it from Dart with a single subscription. Prove first load, a status edit, reordering, reconnect, stale history and scope isolation. Verify Rust output using the actual Dart decoder. Keep the database and UI framework optional.
 
-## Deferred until this gate works
+## PostgreSQL adapter
 
-- Automated database invalidation and projection sharing across distinct feeds.
+An optional SQLx listener reloads one ordered projection after committed notifications. A migration can install statement triggers, or writers can signal from their transaction. The host owns the query and access checks. Each feed uses the same history and client cache protocol as manual publishing.
+
+## Deferred
+
+- Projection sharing across distinct feeds.
 - Multiple paginated windows per socket, background prefetch and optimistic write receipts.
 - Load benchmarks and comparisons with full snapshots at equal compression and workload.
 
