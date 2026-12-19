@@ -17,7 +17,7 @@ Use a queue unrelated to manufacturing. Mount one Rust feed on an existing Axum 
 
 ## PostgreSQL adapter
 
-An optional SQLx listener either refreshes individual integer IDs in a shared ordered cache or reloads a general SQL projection. A bounded keyed feed fills vacancies from the previous window boundary. A migration can install statement triggers, or writers can signal from their transaction. The host owns the query and access checks. Each feed uses the same history and client cache protocol as manual publishing.
+An optional SQLx listener either refreshes individual integer, UUID or text IDs in a shared ordered cache or reloads a general SQL projection. A bounded keyed feed fills vacancies from the previous window boundary. A migration can install row or statement triggers, or writers can signal from their transaction. The host owns the query and access checks. Each feed uses the same history and client cache protocol as manual publishing.
 
 ## Deferred
 
