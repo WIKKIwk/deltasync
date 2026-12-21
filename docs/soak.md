@@ -32,7 +32,7 @@ from 16.723 ms in the first five minutes to 18.885 ms in the last five.
 |---|---:|---:|---:|---:|---:|
 | DeltaSync | 106.95 | 40.02 | 106.95 | 3.69% | 6.27% |
 | Rust load generator | 347.22 | 257.23 | 347.22 | 5.56% | 9.70% |
-| PostgreSQL processes | 114.61 | 62.67 | 114.61 | 0.20% | 0.43% |
+| PostgreSQL processes | 114.61 | 62.67 | 114.61 | 0.195% | 0.43% |
 
 Server RSS dropped early and fluctuated afterward. Its five-minute mean
 was 64.15 MiB at the start and 42.84 MiB at the end. This observation
