@@ -1,0 +1,137 @@
+#![cfg(feature = "axum")]
+#[allow(dead_code)]
+mod common;
+use axum::Router;
+use deltasync::{Feed, Windows};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::time::{Duration, timeout};
+use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
+
+type Socket = WebSocketStream<tokio::io::DuplexStream>;
+fn rows(n: u32) -> Vec<Value> {
+    (1..=10)
+        .map(|id| json!({"id":id.to_string(),"s":n}))
+        .collect()
+}
+async fn open(s: &mut Socket, id: u32, name: &str, cursor: &Value) {
+    s.send(Message::text(
+        json!({"v":1,"op":"open","window":name,"id":id,"cursor":cursor,"set_many":true})
+            .to_string(),
+    ))
+    .await
+    .unwrap();
+}
+async fn read(s: &mut Socket, id: u32) -> String {
+    let msg = timeout(Duration::from_secs(3), s.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let (tag, data) = msg.to_text().unwrap().split_once('\n').unwrap();
+    assert_eq!(tag, id.to_string());
+    data.to_owned()
+}
+async fn frame(s: &mut Socket, id: u32) -> Value {
+    serde_json::from_str(&read(s, id).await).unwrap()
+}
+async fn connect(w: &Windows) -> Socket {
+    common::handshake(Router::new().route("/queue", w.route())).await
+}
+
+#[tokio::test]
+async fn independent_cursors_close_reopen_replay_and_denial() {
+    let a = Feed::new(rows(0)).unwrap();
+    let b = Feed::new(rows(10)).unwrap();
+    let windows = Windows::new()
+        .with("left", a.clone())
+        .with("right", b.clone());
+    let mut s = connect(&windows).await;
+    open(&mut s, 1, "left", &Value::Null).await;
+    let left = frame(&mut s, 1).await;
+    open(&mut s, 2, "right", &left["cursor"]).await;
+    let right = frame(&mut s, 2).await;
+    assert_eq!(right["rows"], json!(rows(10)));
+    open(&mut s, 3, "forbidden", &Value::Null).await;
+    assert_eq!(read(&mut s, 3).await, "!denied");
+    open(&mut s, 4, "left", &Value::Null).await;
+    assert_eq!(read(&mut s, 4).await, "!busy");
+    a.publish(rows(1)).unwrap();
+    let changed = frame(&mut s, 1).await;
+    assert_eq!(changed["changes"][0]["set_many"]["fields"]["s"], 1);
+    s.send(Message::text(r#"{"v":1,"op":"close","id":1}"#))
+        .await
+        .unwrap();
+    open(&mut s, 5, "unknown", &Value::Null).await;
+    assert_eq!(read(&mut s, 5).await, "!denied");
+    a.publish(rows(2)).unwrap();
+    a.publish(rows(3)).unwrap();
+    b.publish(rows(11)).unwrap();
+    let latest = frame(&mut s, 2).await;
+    assert_eq!(latest["base"], 0);
+    open(&mut s, 6, "left", &changed["cursor"]).await;
+    let replay = frame(&mut s, 6).await;
+    assert_eq!(replay["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(replay["changes"][1]["set"]["1"]["s"], 3);
+    drop(s);
+    let mut s = connect(&windows).await;
+    open(&mut s, 1, "right", &latest["cursor"]).await;
+    open(&mut s, 2, "left", &right["cursor"]).await;
+    assert_eq!(frame(&mut s, 1).await["changes"], json!([]));
+    assert_eq!(frame(&mut s, 2).await["rows"], json!(rows(3)));
+}
+
+#[tokio::test]
+async fn limit_and_reused_tag_do_not_expose_a_new_view() {
+    let mut windows = Windows::new();
+    for i in 1..=33 {
+        windows = windows.with(i.to_string(), Feed::new(rows(i)).unwrap());
+    }
+    let mut s = connect(&windows).await;
+    for i in 1..=32 {
+        open(&mut s, i, &i.to_string(), &Value::Null).await;
+        assert_eq!(frame(&mut s, i).await["rows"][0]["s"], i);
+    }
+    open(&mut s, 33, "33", &Value::Null).await;
+    assert_eq!(read(&mut s, 33).await, "!busy");
+    open(&mut s, 1, "33", &Value::Null).await;
+    assert!(matches!(
+        timeout(Duration::from_secs(2), s.next()).await.unwrap(),
+        None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+    ));
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn losing_a_database_listener_leaves_other_windows_live() {
+    use deltasync::postgres::PgSource;
+    let db = sqlx::PgPool::connect(&std::env::var("DELTASYNC_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        "deltasync_test"
+    );
+    let pg = PgSource::new("win_test", "SELECT 1 AS id")
+        .unwrap()
+        .start(&db)
+        .await
+        .unwrap();
+    let b = Feed::new(rows(4)).unwrap();
+    let windows = Windows::new().with("db", pg).with("memory", b.clone());
+    let mut s = connect(&windows).await;
+    open(&mut s, 1, "db", &Value::Null).await;
+    open(&mut s, 2, "memory", &Value::Null).await;
+    assert_eq!(frame(&mut s, 1).await["rows"][0]["id"], "1");
+    assert_eq!(frame(&mut s, 2).await["rows"][0]["s"], 4);
+    timeout(Duration::from_secs(4), db.close()).await.unwrap();
+    assert_eq!(read(&mut s, 1).await, "!unavailable");
+    open(&mut s, 3, "db", &Value::Null).await;
+    assert_eq!(read(&mut s, 3).await, "!unavailable");
+    b.publish(rows(5)).unwrap();
+    assert_eq!(frame(&mut s, 2).await["cursor"]["rev"], 1);
+}

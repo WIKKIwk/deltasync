@@ -63,7 +63,7 @@ impl Drop for ListenerTask {
 /// All clones, including mounted routes, share a single listener and snapshot.
 #[derive(Clone)]
 pub struct PgFeed {
-    feed: Feed,
+    pub(crate) feed: Feed,
     history_kind: Option<super::id::Kind>,
     status: watch::Receiver<Status>,
     _task: Arc<ListenerTask>,

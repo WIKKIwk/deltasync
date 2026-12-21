@@ -1,0 +1,263 @@
+//! Independently resumable, named views over one authorized WebSocket.
+use crate::{Cursor, Feed, socket::send, websocket_upgrade};
+use axum::{
+    extract::ws::{Message, WebSocket, WebSocketUpgrade},
+    routing::{MethodRouter, get},
+};
+use serde::Deserialize;
+use std::{collections::HashMap, future::poll_fn, sync::Arc, task::Poll, time::Duration};
+use tokio::{
+    sync::watch,
+    time::{Instant, interval_at, timeout},
+};
+
+/// One source retained by the window registry, shared by all its sockets.
+#[derive(Clone)]
+pub enum WindowFeed {
+    Memory(Feed),
+    #[cfg(feature = "postgres")]
+    Postgres(crate::postgres::PgFeed),
+}
+impl From<Feed> for WindowFeed {
+    fn from(feed: Feed) -> Self {
+        Self::Memory(feed)
+    }
+}
+#[cfg(feature = "postgres")]
+impl From<crate::postgres::PgFeed> for WindowFeed {
+    fn from(feed: crate::postgres::PgFeed) -> Self {
+        Self::Postgres(feed)
+    }
+}
+
+/// A server-defined allowlist. Every socket can read every registered view.
+/// Authorize before upgrade and use a separate registry for each scope.
+#[derive(Default, Clone)]
+pub struct Windows {
+    sources: Arc<HashMap<String, WindowFeed>>,
+}
+
+const LIMIT: usize = 32;
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Op {
+    Open,
+    Close,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Command {
+    v: u8,
+    id: u32,
+    op: Op,
+    window: Option<String>,
+    cursor: Option<Cursor>,
+    #[serde(default)]
+    set_many: bool,
+}
+
+struct Active<'a> {
+    id: u32,
+    name: String,
+    feed: &'a Feed,
+    cursor: Option<Cursor>,
+    set_many: bool,
+    changes: watch::Receiver<Cursor>,
+    #[cfg(feature = "postgres")]
+    status: Option<watch::Receiver<crate::postgres::Status>>,
+}
+
+impl<'a> Active<'a> {
+    fn new(source: &'a WindowFeed, name: String, cmd: Command) -> Self {
+        let feed = match source {
+            WindowFeed::Memory(feed) => feed,
+            #[cfg(feature = "postgres")]
+            WindowFeed::Postgres(pg) => &pg.feed,
+        };
+        Self {
+            id: cmd.id,
+            name,
+            feed,
+            cursor: cmd.cursor,
+            set_many: cmd.set_many,
+            changes: feed.subscribe(),
+            #[cfg(feature = "postgres")]
+            status: match source {
+                WindowFeed::Memory(_) => None,
+                WindowFeed::Postgres(pg) => {
+                    let mut status = pg.status();
+                    status.borrow_and_update();
+                    Some(status)
+                }
+            },
+        }
+    }
+
+    fn live(&self) -> bool {
+        #[cfg(feature = "postgres")]
+        if let Some(status) = &self.status {
+            return matches!(status.has_changed(), Ok(false))
+                && matches!(*status.borrow(), crate::postgres::Status::Live);
+        }
+        true
+    }
+
+    async fn changed(&mut self) -> bool {
+        #[cfg(feature = "postgres")]
+        if let Some(status) = &mut self.status {
+            return tokio::select! {
+                biased;
+                _=status.changed()=>false,
+                ready=self.changes.changed()=>ready.is_ok(),
+            };
+        }
+        self.changes.changed().await.is_ok()
+    }
+}
+
+// Watch waits are cancellation safe. No per-window task or queued snapshots.
+// Moving the last served window to the back keeps busy peers from starving it.
+async fn ready(active: &mut [Active<'_>]) -> (usize, bool) {
+    let mut waits: Vec<_> = active
+        .iter_mut()
+        .map(|slot| Box::pin(slot.changed()))
+        .collect();
+    poll_fn(|cx| {
+        for (i, wait) in waits.iter_mut().enumerate() {
+            if let Poll::Ready(ok) = wait.as_mut().poll(cx) {
+                return Poll::Ready((i, ok));
+            }
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+async fn reply(socket: &mut WebSocket, id: u32, body: &str) -> bool {
+    send(socket, Message::Text(format!("{id}\n{body}").into())).await
+}
+
+impl Windows {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register a fixed Feed or PgFeed. Duplicate and empty names are
+    /// configuration errors, never a silent replacement of another scope.
+    pub fn with(mut self, name: impl Into<String>, feed: impl Into<WindowFeed>) -> Self {
+        let name = name.into();
+        assert!(
+            !name.trim().is_empty() && name.len() <= 128,
+            "expected a 1–128 byte window name"
+        );
+        assert!(
+            Arc::make_mut(&mut self.sources)
+                .insert(name, feed.into())
+                .is_none(),
+            "duplicate window"
+        );
+        self
+    }
+
+    /// Mount behind the application's authorization middleware.
+    pub fn route<S: Clone + Send + Sync + 'static>(&self) -> MethodRouter<S> {
+        let windows = self.clone();
+        get(move |upgrade: WebSocketUpgrade| async move {
+            websocket_upgrade(upgrade).on_upgrade(move |socket| windows.serve(socket))
+        })
+    }
+
+    /// For per-account routing, build an authorized registry in the handler.
+    pub async fn serve(self, mut socket: WebSocket) {
+        let mut active = Vec::<Active>::new();
+        let mut last = 0;
+        let mut first = match timeout(Duration::from_secs(10), socket.recv()).await {
+            Ok(Some(Ok(Message::Text(text)))) => Some(text),
+            _ => return,
+        };
+        let period = Duration::from_secs(25);
+        let mut heartbeat = interval_at(Instant::now() + period, period);
+        let mut awaiting_pong = false;
+        loop {
+            let text = if let Some(text) = first.take() {
+                text
+            } else {
+                tokio::select! {
+                    (i,ok)=ready(&mut active), if !active.is_empty()=>{
+                        let mut slot=active.remove(i);
+                        if !ok || !slot.live(){
+                            if !reply(&mut socket,slot.id,"!unavailable").await{return}
+                            continue;
+                        }
+                        if Some(*slot.changes.borrow_and_update())!=slot.cursor {
+                            let (next,frame)=slot.feed.socket_frame(slot.cursor,slot.set_many);
+                            if !reply(&mut socket,slot.id,frame.as_str()).await{return}
+                            slot.cursor=Some(next);
+                        }
+                        active.push(slot);
+                        continue;
+                    }
+                    inbound=socket.recv()=>match inbound {
+                        Some(Ok(Message::Text(text)))=>text,
+                        Some(Ok(Message::Pong(_)))=>{awaiting_pong=false;continue;}
+                        Some(Ok(Message::Ping(_)))=>continue,
+                        _=>return,
+                    },
+                    _=heartbeat.tick()=>{
+                        if awaiting_pong || !send(&mut socket,Message::Ping(Default::default())).await {return}
+                        awaiting_pong=true;
+                        continue;
+                    }
+                }
+            };
+            let Ok(mut cmd) = serde_json::from_str::<Command>(&text) else {
+                return;
+            };
+            if cmd.v != 1 || cmd.id == 0 {
+                return;
+            }
+            let id = cmd.id;
+            match cmd.op {
+                Op::Close => {
+                    active.retain(|s| s.id != id);
+                }
+                Op::Open => {
+                    // Never reuse a tag: late replies cannot enter a reopened view.
+                    if id <= last {
+                        return;
+                    }
+                    last = id;
+                    let Some(name) = cmd.window.take() else {
+                        return;
+                    };
+                    let Some(source) = self.sources.get(&name) else {
+                        if !reply(&mut socket, id, "!denied").await {
+                            return;
+                        }
+                        continue;
+                    };
+                    if active.len() >= LIMIT || active.iter().any(|s| s.name == name) {
+                        if !reply(&mut socket, id, "!busy").await {
+                            return;
+                        }
+                        continue;
+                    }
+                    let mut slot = Active::new(source, name, cmd);
+                    if !slot.live() {
+                        if !reply(&mut socket, id, "!unavailable").await {
+                            return;
+                        }
+                        continue;
+                    }
+                    let (next, frame) = slot.feed.socket_frame(slot.cursor, slot.set_many);
+                    if !reply(&mut socket, id, frame.as_str()).await {
+                        return;
+                    }
+                    slot.cursor = Some(next);
+                    active.push(slot);
+                }
+            }
+        }
+    }
+}

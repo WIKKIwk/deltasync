@@ -86,7 +86,7 @@ impl AsRef<[u8]> for SharedText {
 }
 
 impl Feed {
-    fn socket_frame(&self, from: Option<Cursor>, set_many: bool) -> (Cursor, Utf8Bytes) {
+    pub(crate) fn socket_frame(&self, from: Option<Cursor>, set_many: bool) -> (Cursor, Utf8Bytes) {
         let mut state = self.state.lock().unwrap();
         let base = state.replay_base(from);
         if set_many
@@ -175,7 +175,7 @@ impl Feed {
     }
 }
 
-async fn send(socket: &mut WebSocket, msg: Message) -> bool {
+pub(crate) async fn send(socket: &mut WebSocket, msg: Message) -> bool {
     use std::{future::poll_fn, task::Poll};
     use tokio::time::{Instant, timeout_at};
 

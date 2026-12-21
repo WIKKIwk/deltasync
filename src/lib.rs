@@ -9,6 +9,10 @@ mod snapshot;
 mod socket;
 #[cfg(feature = "axum")]
 pub use socket::websocket_upgrade;
+#[cfg(feature = "axum")]
+mod windows;
+#[cfg(feature = "axum")]
+pub use windows::{WindowFeed, Windows};
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
