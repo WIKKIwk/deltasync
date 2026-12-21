@@ -11,10 +11,10 @@ use tokio::time::timeout;
 /// Apply the built-in route's inbound limits to a custom Axum upgrade.
 /// Call before `on_upgrade`. Outgoing snapshots are independent of these limits.
 pub fn websocket_upgrade<F>(upgrade: WebSocketUpgrade<F>) -> WebSocketUpgrade<F> {
-    // A v1 hello and control frames normally fit in 512 bytes. Tungstenite
+    // A normal v1 hello or a masked 125-byte control frame fits in 160 bytes. Tungstenite
     // grows on demand up to the existing 4 KiB incoming message limit.
     upgrade
-        .read_buffer_size(512)
+        .read_buffer_size(160)
         .max_frame_size(4096)
         .max_message_size(4096)
 }
@@ -88,7 +88,8 @@ impl Feed {
         // Schedule the first real ping without waiting on a timer before
         // the initial snapshot or resume acknowledgment.
         let period = Duration::from_secs(25);
-        let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        let first_ping = tokio::time::Instant::now() + period;
+        let mut heartbeat = None;
         let mut awaiting_pong = false;
         loop {
             let (next, text) = self.socket_frame(cursor);
@@ -96,6 +97,8 @@ impl Feed {
             if !send(&mut socket, Message::Text(text)).await {
                 return;
             }
+            let heartbeat =
+                heartbeat.get_or_insert_with(|| tokio::time::interval_at(first_ping, period));
             loop {
                 tokio::select! {
                     event=updates.changed()=>{
@@ -118,10 +121,17 @@ impl Feed {
 }
 
 async fn send(socket: &mut WebSocket, msg: Message) -> bool {
-    matches!(
-        timeout(Duration::from_secs(15), socket.send(msg)).await,
-        Ok(Ok(()))
-    )
+    use std::{future::poll_fn, task::Poll};
+    use tokio::time::{Instant, timeout_at};
+
+    // Most acknowledgments and deltas flush immediately. Create a timer
+    // only for backpressure, keeping the original deadline and write.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut write = std::pin::pin!(socket.send(msg));
+    match poll_fn(|cx| Poll::Ready(write.as_mut().poll(cx))).await {
+        Poll::Ready(result) => result.is_ok(),
+        Poll::Pending => matches!(Box::pin(timeout_at(deadline, write)).await, Ok(Ok(()))),
+    }
 }
 
 #[cfg(test)]

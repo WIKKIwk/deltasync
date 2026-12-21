@@ -110,3 +110,17 @@ async fn initial_reply_needs_no_timer_and_heartbeat_still_enforces_pong() {
     tokio::task::yield_now().await;
     assert!(matches!(socket.next().await, None | Some(Err(_))));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_blocked_snapshot_still_times_out() {
+    use futures_util::StreamExt;
+    use tokio::time::{Duration, advance};
+
+    // The duplex transport holds only 8 KiB. Leave the first write pending.
+    let feed = Feed::new(vec![json!({"id":"a","value":"x".repeat(256*1024)})]).unwrap();
+    let mut socket = connect(Router::new().route("/queue", feed.route()), Value::Null).await;
+    tokio::task::yield_now().await;
+    advance(Duration::from_secs(16)).await;
+    tokio::task::yield_now().await;
+    assert!(matches!(socket.next().await, Some(Err(_)) | None));
+}

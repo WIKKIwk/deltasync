@@ -292,7 +292,7 @@ impl Snapshot {
     fn cold_rows(view: &View, out: &mut Vec<u8>, offsets: &mut [usize]) -> bool {
         // At most eight sequential worker launches, with one active at a time.
         let chunk = offsets.len().div_ceil(16).max(4096);
-        let mut tail = Vec::new();
+        let mut tail = Vec::with_capacity(chunk * 48);
         let mut aligned = true;
         for (pair, slots) in offsets.chunks_mut(2 * chunk).enumerate() {
             let start = pair * 2 * chunk;
