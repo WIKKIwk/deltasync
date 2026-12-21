@@ -39,3 +39,7 @@ required-features = ["postgres", "axum"]
 [[example]]
 name = "benchmark"
 required-features = ["postgres", "axum"]
+
+[[example]]
+name = "chaos"
+required-features = ["postgres", "axum"]
