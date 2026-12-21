@@ -254,11 +254,9 @@ impl Snapshot {
         let previous = cache.take();
         let n = view.ids.len();
         offsets.resize(n, 0);
-        let aligned = if previous.is_none()
-            && n >= 32_768
-            && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1)
-        {
-            Self::cold_rows(view, &mut out, &mut offsets)
+        let aligned = if previous.is_none() && n >= 32_768 {
+            let lanes = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+            Self::cold_rows(view, &mut out, &mut offsets, lanes)
         } else {
             Self::write_rows(view, 0, previous.as_ref(), &mut out, &mut offsets)
         };
@@ -287,44 +285,67 @@ impl Snapshot {
         text
     }
 
-    // Bound the extra working space to a single chunk. Each pair writes
-    // disjoint slots, then rebases the second chunk into the wire image.
-    fn cold_rows(view: &View, out: &mut Vec<u8>, offsets: &mut [usize]) -> bool {
-        // At most eight sequential worker launches, with one active at a time.
-        let chunk = offsets.len().div_ceil(16).max(4096);
-        let mut tail = Vec::with_capacity(chunk * 48);
-        let mut aligned = true;
-        for (pair, slots) in offsets.chunks_mut(2 * chunk).enumerate() {
-            let start = pair * 2 * chunk;
-            if slots.len() <= chunk {
-                aligned &= Self::write_rows(view, start, None, out, slots);
-                break;
-            }
-            let (left, right) = slots.split_at_mut(chunk);
-            tail.clear();
-            let result = std::thread::scope(|scope| {
-                let worker = std::thread::Builder::new()
-                    .spawn_scoped(scope, || {
-                        Self::write_rows(view, start + chunk, None, &mut tail, right)
-                    })
-                    .ok()?;
-                let head = Self::write_rows(view, start, None, out, left);
-                let second = worker.join().unwrap();
-                Some(head && second)
-            });
-            if let Some(ordered) = result {
-                aligned &= ordered;
-                for offset in right {
-                    *offset += out.len();
-                }
-                out.extend_from_slice(&tail);
-            } else {
-                // No work was started if a worker could not be created.
-                aligned &= Self::write_rows(view, start, None, out, &mut offsets[start..]);
-                break;
-            }
+    // The caller serializes the first chunk of each group. Helpers own
+    // disjoint offset slices. Drain replies in wire order, regardless of
+    // which helper completes first.
+    // One buffer per helper, reused until the initial image is complete.
+    fn cold_rows(view: &View, out: &mut Vec<u8>, offsets: &mut [usize], lanes: usize) -> bool {
+        use std::sync::mpsc::sync_channel;
+
+        if lanes == 1 {
+            return Self::write_rows(view, 0, None, out, offsets);
         }
-        aligned
+        // Budget ~1/16 of the rows across all helper buffers, with a
+        // minimum of 4096 rows. Wide rows can grow their buffers.
+        let chunk = offsets.len().div_ceil(16).max(4096).div_ceil(lanes - 1);
+        std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for _ in 1..lanes {
+                let (send, jobs) = sync_channel::<(usize, &mut [usize], Vec<u8>)>(1);
+                let (done, results) = sync_channel(1);
+                let worker = std::thread::Builder::new().spawn_scoped(scope, move || {
+                    for (start, slots, mut bytes) in jobs {
+                        bytes.clear();
+                        let aligned = Self::write_rows(view, start, None, &mut bytes, slots);
+                        if done.send((aligned, slots, bytes)).is_err() {
+                            break;
+                        }
+                    }
+                });
+                if worker.is_err() {
+                    break;
+                }
+                workers.push((send, results, Vec::with_capacity(chunk * 48)));
+            }
+            if workers.is_empty() {
+                return Self::write_rows(view, 0, None, out, offsets);
+            }
+            let group = chunk * (workers.len() + 1);
+            let mut aligned = true;
+            for (i, slots) in offsets.chunks_mut(group).enumerate() {
+                let start = i * group;
+                let (head, rest) = slots.split_at_mut(chunk.min(slots.len()));
+                let count = rest.len().div_ceil(chunk);
+                let active = &mut workers[..count];
+                for (j, (part, (send, _, buffer))) in
+                    rest.chunks_mut(chunk).zip(active.iter_mut()).enumerate()
+                {
+                    send.send((start + (j + 1) * chunk, part, std::mem::take(buffer)))
+                        .unwrap();
+                }
+                aligned &= Self::write_rows(view, start, None, out, head);
+                for (_, results, buffer) in active {
+                    let (ordered, slots, bytes) = results.recv().unwrap();
+                    aligned &= ordered;
+                    for offset in slots {
+                        *offset += out.len();
+                    }
+                    out.extend_from_slice(&bytes);
+                    *buffer = bytes;
+                }
+            }
+            aligned
+        })
     }
 
     fn write_rows(
@@ -421,6 +442,37 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
+    fn cold_workers_match_serial_bytes_and_offsets_after_an_early_move() {
+        use super::Snapshot;
+        let mut view = crate::View::build(
+            (0..32_773)
+                .map(|i| json!({"id":i.to_string(), "text":"é\n"}))
+                .collect(),
+        )
+        .unwrap();
+        // Move a row to a helper's chunk before the first image is built.
+        // Its payload is larger than that helper's initial allocation.
+        view.rows["30000"]["text"] = json!("🦊".repeat(52_000));
+        view.ids.swap(30000, 4097);
+        let mut expected = b"prefix".to_vec();
+        let mut starts = vec![0; view.ids.len()];
+        assert!(!Snapshot::write_rows(
+            &view,
+            0,
+            None,
+            &mut expected,
+            &mut starts
+        ));
+        for lanes in 1..=4 {
+            let mut out = b"prefix".to_vec();
+            let mut offsets = vec![usize::MAX; view.ids.len()];
+            assert!(!Snapshot::cold_rows(&view, &mut out, &mut offsets, lanes));
+            assert!(out == expected, "bytes with {lanes} lanes");
+            assert!(offsets == starts, "offsets with {lanes} lanes");
+        }
+    }
+
+    #[test]
     fn large_cold_image_and_edits_across_chunk_boundaries_match_serde() {
         let mut rows: Vec<_> = (0..32_769)
             .map(|i| json!({"id":i.to_string(), "s":"é"}))
@@ -438,7 +490,9 @@ mod tests {
         };
         check(&rows);
         for status in ["ab", "longer"] {
-            for i in [0, 4095, 4096, 8191, 8192, 16384, 32768] {
+            for i in [
+                0, 1365, 1366, 4095, 4096, 5463, 5464, 8191, 8192, 16384, 32768,
+            ] {
                 rows[i]["s"] = json!(status);
             }
             feed.publish(rows.clone()).unwrap();
