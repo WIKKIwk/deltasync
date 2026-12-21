@@ -20,19 +20,29 @@ class Container:
 
 
 kind, service, db = sys.argv[1:4]
+clients = int(os.environ["CLIENTS"])
+trial = int(os.environ["TRIAL"])
+driver = "reader-" + kind + "-" + str(clients)
 containers = {"server": Container(service), "database": Container(db)}
-report = {"engine": kind, "rounds": []}
-cmd = ["docker", "run", "--rm", "--network", f"container:{db}",
+report = {"engine": kind, "rounds": [], "clients": clients, "trial": trial,
+          "commit": os.environ["GITHUB_SHA"], "run": os.environ["GITHUB_RUN_ID"],
+          "cpu": next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                      if line.startswith("model name")), "cores": len(os.sched_getaffinity(0))}
+cmd = ["docker", "run", "--rm", "--name", driver, "--network", f"container:{db}",
        "--ulimit", "nofile=65536:65536", "-e", "URL", "-e", "JWT_SECRET",
-       "-v", f"{os.environ['RUNNER_TEMP']}/driver:/driver:ro", "ubuntu:24.04", "/driver", kind]
+       "-v", f"{os.environ['RUNNER_TEMP']}/driver:/driver:ro", "ubuntu:24.04", "/driver", kind, str(clients)]
 with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as process:
     for line in process.stdout:
         parts = line.split()
-        if parts[0] == "BEGIN_MEASURE":
+        if parts[0] == "READY":
+            assert int(parts[1]) == clients
+            report["join_us"] = int(parts[2])
+            containers["driver"] = Container(driver)
+        elif parts[0] == "BEGIN_MEASURE":
             readings = {k: [c.sample()] for k, c in containers.items()}
         elif parts[0] == "ROUND":
             times = list(map(int, line.split("[")[1].split("]")[0].split()))
-            assert len(times) == 2000 and min(times) > 0
+            assert len(times) == clients and min(times) > 0
             report["rounds"].append(dict(revision=int(parts[1]), change=parts[2],
                                          write_us=int(parts[3]), json_bytes=int(parts[4]), receipt_us=times))
             for k, c in containers.items():
@@ -52,4 +62,4 @@ with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as process:
     if process.wait():
         sys.exit("driver failed")
 assert report["verified_rows"] == 100000 and len(report["rounds"]) == 30
-Path(os.environ["RUNNER_TEMP"], "results", kind + ".json").write_text(json.dumps(report))
+Path(os.environ["RUNNER_TEMP"], "results", f"{trial}-{clients}-{kind}.json").write_text(json.dumps(report))

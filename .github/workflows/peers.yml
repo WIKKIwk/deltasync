@@ -6,7 +6,13 @@ permissions:
 jobs:
   measure:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: [1, 2, 3]
+    env:
+      TRIAL: ${{ matrix.trial }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -25,6 +31,6 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: delivery
+          name: delivery-${{ matrix.trial }}
           path: ${{ runner.temp }}/results/*.json
-          if-no-files-found: warn
+          if-no-files-found: error

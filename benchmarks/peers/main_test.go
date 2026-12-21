@@ -33,3 +33,21 @@ func TestMove(t *testing.T) {
 		t.Fatal("move")
 	}
 }
+
+func TestRanksAndWorkload(t *testing.T) {
+	for n, want := range map[int]int{100: 94, 1000: 949, 2000: 1899} {
+		if p95Index(n) != want {
+			t.Fatal("bad percentile for", n)
+		}
+	}
+	counts := map[string]int{}
+	changed := 0
+	for rev := 2; rev <= rounds+1; rev++ {
+		e := workload(rev)
+		counts[e.name]++
+		changed += e.width
+	}
+	if counts["status"] != 20 || counts["move"] != 5 || counts["batch"] != 5 || changed != 505 {
+		t.Fatal(counts, changed)
+	}
+}

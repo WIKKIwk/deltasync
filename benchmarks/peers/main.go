@@ -1,4 +1,4 @@
-// A single closed-loop SQL writer and 2,000 independent, persistent readers.
+// A single closed-loop SQL writer and independent, persistent readers.
 package main
 
 import (
@@ -16,7 +16,6 @@ import (
 )
 
 const rows = 100000
-const clients = 2000
 const rounds = 30
 
 type edit struct {
@@ -107,7 +106,12 @@ type delivery struct {
 	at            time.Time
 }
 
+func p95Index(n int) int { return (95*n+99)/100 - 1 }
+
 func main() {
+	clients, err := strconv.Atoi(os.Args[2])
+	check(err)
+	require(clients == 100 || clients == 1000 || clients == 2000, "unsupported load")
 	kind := os.Args[1]
 	db, err := sql.Open("postgres", os.Getenv("URL"))
 	check(err)
@@ -142,7 +146,9 @@ func main() {
 	for range clients {
 		<-ready
 	}
-	log.Printf("%s ready: %d clients in %d ms", kind, clients, time.Since(start).Milliseconds())
+	join := time.Since(start)
+	log.Printf("%s ready: %d clients in %d ms", kind, clients, join.Milliseconds())
+	fmt.Println("READY", clients, join.Microseconds())
 	expected := make([][2]int, rows+1)
 	for id := 1; id <= rows; id++ {
 		expected[id][0] = id
@@ -171,7 +177,7 @@ func main() {
 		check(err)
 		require(n == int64(e.width), "unexpected SQL width")
 		deadline := time.After(30 * time.Second)
-		seen := [clients]bool{}
+		seen := make([]bool, clients)
 		delays := make([]int64, 0, clients)
 		size := 0
 		for range clients {
@@ -186,7 +192,7 @@ func main() {
 			}
 		}
 		sort.Slice(delays, func(i, j int) bool { return delays[i] < delays[j] })
-		log.Printf("%s rev %d %s p95=%dus last=%dus", kind, rev, e.name, delays[1899], delays[1999])
+		log.Printf("%s rev %d %s p95=%dus last=%dus", kind, rev, e.name, delays[p95Index(clients)], delays[clients-1])
 		if rev > 1 {
 			fmt.Printf("ROUND %d %s %d %d %v\n", rev, e.name, write, size, delays)
 		}
