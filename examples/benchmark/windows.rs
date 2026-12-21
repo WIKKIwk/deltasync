@@ -95,29 +95,33 @@ async fn join(
             "deltasync.resume.v1"
         );
     }
-    let mut opens = Vec::new();
-    for (i, cursor) in cursors.iter().enumerate() {
-        if side.is_some_and(|s| s != i) {
-            continue;
-        }
-        let mut hello = json!({"v":1,"cursor":cursor,"set_many":true});
-        if side.is_none() {
-            hello["op"] = json!("open");
-            hello["id"] = json!(i + 1);
-            hello["window"] = json!(NAMES[i]);
-        }
-        if paired {
-            opens.push(hello);
-        } else {
-            socket.send(Message::text(hello.to_string())).await.unwrap();
-        }
-    }
     if paired {
-        assert_eq!(opens.len(), 2);
+        let opens = [0, 1].map(|i| {
+            (
+                i + 1,
+                NAMES[i],
+                &cursors[i]["epoch"],
+                &cursors[i]["rev"],
+                true,
+            )
+        });
         socket
             .send(Message::text(serde_json::to_string(&opens).unwrap()))
             .await
             .unwrap();
+    } else {
+        for (i, cursor) in cursors.iter().enumerate() {
+            if side.is_some_and(|s| s != i) {
+                continue;
+            }
+            let mut hello = json!({"v":1,"cursor":cursor,"set_many":true});
+            if side.is_none() {
+                hello["op"] = json!("open");
+                hello["id"] = json!(i + 1);
+                hello["window"] = json!(NAMES[i]);
+            }
+            socket.send(Message::text(hello.to_string())).await.unwrap();
+        }
     }
     let mut acked = [false; 2];
     for _ in 0..if side.is_some() { 1 } else { 2 } {

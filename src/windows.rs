@@ -59,6 +59,25 @@ struct Command {
     set_many: bool,
 }
 
+// The subprotocol fixes the version and operation. Encode just the
+// varying fields so two common resumes fit the original read buffer.
+#[derive(Deserialize)]
+struct Resume(u32, String, [u32; 4], u64, bool);
+
+impl Resume {
+    fn open(self) -> Command {
+        let Self(id, name, epoch, rev, set_many) = self;
+        Command {
+            v: 1,
+            id,
+            op: Op::Open,
+            window: Some(name),
+            cursor: Some(Cursor { epoch, rev }),
+            set_many,
+        }
+    }
+}
+
 impl Command {
     fn resume_after(&self, last: u32) -> bool {
         self.v == 1
@@ -190,12 +209,6 @@ impl Windows {
         let windows = self.clone();
         get(move |upgrade: WebSocketUpgrade| async move {
             let upgrade = websocket_upgrade(upgrade).protocols([RESUME_PROTOCOL]);
-            let upgrade = if upgrade.selected_protocol().is_some() {
-                // Two typical resume commands with a shared frame header.
-                upgrade.read_buffer_size(288)
-            } else {
-                upgrade
-            };
             upgrade.on_upgrade(move |socket| windows.serve(socket))
         })
     }
@@ -213,13 +226,13 @@ impl Windows {
         // Validate both headers before accepting either subscription.
         let (first, mut second) =
             if socket.protocol().is_some_and(|p| p == RESUME_PROTOCOL) && text.starts_with('[') {
-                let Ok([a, b]) = serde_json::from_str::<[Command; 2]>(&text) else {
+                let Ok([a, b]) = serde_json::from_str::<[Resume; 2]>(&text) else {
                     return;
                 };
-                if !a.resume_after(0) || !b.resume_after(a.id) {
+                if a.0 == 0 || b.0 <= a.0 {
                     return;
                 }
-                (a, Some(Box::new(b)))
+                (a.open(), Some(Box::new(b.open())))
             } else {
                 let Ok(first) = serde_json::from_str::<Command>(&text) else {
                     return;
