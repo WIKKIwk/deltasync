@@ -188,3 +188,28 @@ async fn idle_watch_survives_repeated_neighbor_updates_and_slot_removal() {
     tags.sort();
     assert_eq!(tags, ["2", "3"]);
 }
+
+#[tokio::test]
+async fn pipelined_resume_keeps_frames_independent_and_flushes_denials() {
+    let a = Feed::new(rows(1)).unwrap();
+    let b = Feed::new(rows(2)).unwrap();
+    let left = json!(a.sync(None).cursor);
+    let right = json!(b.sync(None).cursor);
+    let registry = Windows::new().with("left", a.clone()).with("right", b);
+    for name in ["right", "missing", "left"] {
+        let mut s = connect(&registry).await;
+        open(&mut s, 1, "left", &left).await;
+        open(&mut s, 2, name, &right).await;
+        assert_eq!(frame(&mut s, 1).await["changes"], json!([]));
+        match name {
+            "right" => assert_eq!(frame(&mut s, 2).await["cursor"], right),
+            "left" => assert_eq!(read(&mut s, 2).await, "!busy"),
+            _ => assert_eq!(read(&mut s, 2).await, "!denied"),
+        }
+    }
+    let mut s = connect(&registry).await;
+    open(&mut s, 1, "left", &left).await;
+    assert_eq!(frame(&mut s, 1).await["cursor"], left);
+    a.publish(rows(3)).unwrap();
+    assert_eq!(frame(&mut s, 1).await["base"], 0);
+}

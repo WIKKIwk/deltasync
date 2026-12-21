@@ -4,7 +4,7 @@ use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
     routing::{MethodRouter, get},
 };
-use futures_util::{Stream, stream};
+use futures_util::{FutureExt, SinkExt, Stream, stream};
 use serde::Deserialize;
 use std::{collections::HashMap, future::poll_fn, pin::Pin, sync::Arc, task::Poll, time::Duration};
 use tokio::{
@@ -186,16 +186,16 @@ impl Windows {
     pub async fn serve(self, mut socket: WebSocket) {
         let mut active = Vec::<Active>::with_capacity(2);
         let mut last = 0;
-        let mut first = match timeout(Duration::from_secs(10), socket.recv()).await {
-            Ok(Some(Ok(Message::Text(text)))) => Some(text),
+        let mut pending = match timeout(Duration::from_secs(10), socket.recv()).await {
+            Ok(Some(Ok(Message::Text(text)))) => Some(serde_json::from_str::<Command>(&text)),
             _ => return,
         };
         let period = Duration::from_secs(25);
         let mut heartbeat = interval_at(Instant::now() + period, period);
         let mut awaiting_pong = false;
         loop {
-            let text = if let Some(text) = first.take() {
-                text
+            let command = if let Some(command) = pending.take() {
+                command
             } else {
                 tokio::select! {
                     (i,update)=ready(&mut active), if !active.is_empty()=>{
@@ -214,7 +214,7 @@ impl Windows {
                         continue;
                     }
                     inbound=socket.recv()=>match inbound {
-                        Some(Ok(Message::Text(text)))=>text,
+                        Some(Ok(Message::Text(text)))=>serde_json::from_str::<Command>(&text),
                         Some(Ok(Message::Pong(_)))=>{awaiting_pong=false;continue;}
                         Some(Ok(Message::Ping(_)))=>continue,
                         _=>return,
@@ -226,7 +226,7 @@ impl Windows {
                     }
                 }
             };
-            let Ok(mut cmd) = serde_json::from_str::<Command>(&text) else {
+            let Ok(mut cmd) = command else {
                 return;
             };
             if cmd.v != 1 || cmd.id == 0 {
@@ -242,6 +242,7 @@ impl Windows {
                     if id <= last {
                         return;
                     }
+                    let initial = last == 0;
                     last = id;
                     let Some(name) = cmd.window.take() else {
                         return;
@@ -265,7 +266,32 @@ impl Windows {
                         continue;
                     };
                     let (next, frame) = slot.feed.window_frame(slot.cursor, slot.set_many, id);
-                    if !send(&mut socket, Message::Text(frame)).await {
+                    // Only combine an empty first resume with a second open
+                    // already available. Never wait for another command.
+                    if initial && slot.cursor == Some(next) {
+                        match socket.recv().now_or_never() {
+                            Some(Some(Ok(Message::Text(text)))) => {
+                                pending = Some(serde_json::from_str(&text));
+                            }
+                            Some(Some(Ok(Message::Pong(_)))) => awaiting_pong = false,
+                            None | Some(Some(Ok(Message::Ping(_)))) => {}
+                            _ => return,
+                        }
+                    }
+                    if matches!(&pending, Some(Ok(Command {
+                        v: 1, op: Op::Open, id, window: Some(_), cursor: Some(_), ..
+                    })) if *id > last)
+                    {
+                        // Every valid open sends a response, including a
+                        // denial. That send flushes both distinct frames.
+                        if !matches!(
+                            timeout(Duration::from_secs(15), socket.feed(Message::Text(frame)))
+                                .await,
+                            Ok(Ok(()))
+                        ) {
+                            return;
+                        }
+                    } else if !send(&mut socket, Message::Text(frame)).await {
                         return;
                     }
                     slot.cursor = Some(next);
