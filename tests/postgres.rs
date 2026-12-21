@@ -1326,3 +1326,92 @@ async fn keyed_start_matches_jsonb_for_scalar_and_mixed_projections() {
         Err(deltasync::postgres::Error::Row(_))
     ));
 }
+
+#[cfg(feature = "axum")]
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn tenant_transfer_rechecks_both_scopes_on_one_notification_channel() {
+    use common::{connect, read};
+    let pool = database().await;
+    let schema = format!("scope_{}", rand::random::<u64>());
+    sqlx::raw_sql(&format!(
+        "CREATE SCHEMA {schema};
+         CREATE TABLE {schema}.jobs(id int PRIMARY KEY, tenant int, priority int, label text);
+         INSERT INTO {schema}.jobs VALUES (1,1,1,'first'),(2,2,2,'second')"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let scoped = |tenant: i32| {
+        PgSource::keyed(
+            &schema,
+            &format!("SELECT id, priority, label FROM {schema}.jobs WHERE tenant=$1"),
+            "priority",
+            None,
+        )
+        .unwrap()
+        .bind(tenant)
+        .unwrap()
+    };
+    let a = scoped(1);
+    let b = scoped(2);
+    a.install_trigger(&pool, &schema, "jobs").await.unwrap();
+    let left = a.start(&pool).await.unwrap();
+    let right = b.start(&pool).await.unwrap();
+    let mut old = connect(
+        axum::Router::new().route("/queue", left.route()),
+        Value::Null,
+    )
+    .await;
+    let mut new = connect(
+        axum::Router::new().route("/queue", right.route()),
+        Value::Null,
+    )
+    .await;
+    let initial = read(&mut old).await;
+    assert_eq!(
+        initial["rows"],
+        json!([{"id":"1","priority":1,"label":"first"}])
+    );
+    assert_eq!(
+        read(&mut new).await["rows"],
+        json!([{"id":"2","priority":2,"label":"second"}])
+    );
+
+    sqlx::query(&format!(
+        "UPDATE {schema}.jobs SET tenant=2,label='transferred' WHERE id=1"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let removal = read(&mut old).await;
+    assert_eq!(removal["changes"], json!([{"remove":["1"],"order":[]}]));
+    let addition = read(&mut new).await;
+    assert_eq!(
+        addition["changes"],
+        json!([{
+            "add":{"1":{"id":"1","priority":1,"label":"transferred"}},
+            "order":["1","2"]
+        }])
+    );
+
+    let mut resumed = connect(
+        axum::Router::new().route("/queue", left.route()),
+        initial["cursor"].clone(),
+    )
+    .await;
+    assert_eq!(read(&mut resumed).await, removal);
+    assert_eq!(
+        serde_json::from_str::<Value>(&left.sync(None).text).unwrap()["rows"],
+        json!([])
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&right.sync(None).text).unwrap()["rows"],
+        json!([{"id":"1","priority":1,"label":"transferred"},{"id":"2","priority":2,"label":"second"}])
+    );
+    drop((old, new, resumed, left, right));
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}
