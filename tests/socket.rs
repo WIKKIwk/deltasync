@@ -71,3 +71,42 @@ async fn oversized_hello_gets_no_feed_data() {
         None | Some(Err(_)) | Some(Ok(Message::Close(_)))
     ));
 }
+
+#[tokio::test(start_paused = true)]
+async fn initial_reply_needs_no_timer_and_heartbeat_still_enforces_pong() {
+    use futures_util::{FutureExt, SinkExt, StreamExt};
+    use tokio::time::{Duration, Instant, advance};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let feed = Feed::new(vec![json!({"id":"a"})]).unwrap();
+    let start = Instant::now();
+    let mut socket = connect(Router::new().route("/queue", feed.route()), Value::Null).await;
+    let first = read(&mut socket).await;
+    assert_eq!(first["rows"][0]["id"], "a");
+    assert_eq!(Instant::now(), start);
+    let mut resumed = connect(
+        Router::new().route("/queue", feed.route()),
+        first["cursor"].clone(),
+    )
+    .await;
+    assert_eq!(read(&mut resumed).await["changes"], json!([]));
+    assert_eq!(Instant::now(), start);
+    drop(resumed);
+    advance(Duration::from_secs(24)).await;
+    tokio::task::yield_now().await;
+    assert!(socket.next().now_or_never().is_none());
+    advance(Duration::from_secs(1)).await;
+    assert!(matches!(socket.next().await, Some(Ok(Message::Ping(_)))));
+    assert_eq!(start.elapsed(), Duration::from_secs(25));
+    socket.flush().await.unwrap();
+    // Delivery after the pong establishes that this socket is still live.
+    tokio::task::yield_now().await;
+    feed.publish(vec![]).unwrap();
+    assert_eq!(read(&mut socket).await["cursor"]["rev"], 1);
+    advance(Duration::from_secs(25)).await;
+    assert!(matches!(socket.next().await, Some(Ok(Message::Ping(_)))));
+    // Don't poll the client until the next deadline, leaving its pong unsent.
+    advance(Duration::from_secs(25)).await;
+    tokio::task::yield_now().await;
+    assert!(matches!(socket.next().await, None | Some(Err(_))));
+}

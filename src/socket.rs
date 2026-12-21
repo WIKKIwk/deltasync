@@ -81,8 +81,10 @@ impl Feed {
         };
         drop(hello);
         let mut updates = self.subscribe();
-        let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
-        heartbeat.tick().await;
+        // Schedule the first real ping without waiting on a timer before
+        // the initial snapshot or resume acknowledgment.
+        let period = Duration::from_secs(25);
+        let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
         let mut awaiting_pong = false;
         loop {
             let (next, text) = self.socket_frame(cursor);
