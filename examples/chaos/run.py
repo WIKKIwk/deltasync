@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import resource
 import signal
+import sys
 import subprocess as sp
 import tempfile
 
@@ -26,7 +27,23 @@ def profile(pid, output, label):
             sp.run(["malloc_history", str(pid), "-allBySize", "-fullStacks"], stdout=f, check=True, timeout=15)
 
 
-def run(directory, binary, profile_dir=None, max_server_mib=None):
+def time_wait(lines, port):
+    # Count only this disposable listener. Server-side entries share its
+    # port and must not be added to the ephemeral client port count.
+    clients, server = 0, 0
+    for line in lines:
+        cols = line.split()
+        if len(cols) < 6 or cols[5] != "TIME_WAIT":
+            continue
+        local, remote = (addr.replace(":", ".") for addr in cols[3:5])
+        if not all(addr.startswith("127.0.0.1.") for addr in (local, remote)):
+            continue
+        clients += remote == f"127.0.0.1.{port}"
+        server += local == f"127.0.0.1.{port}"
+    return clients, server
+
+
+def run(directory, binary, profile_dir=None, max_server_mib=None, tcp_stats=False):
     data = directory / "data"
     log = directory / "postgres.log"
     server = driver = probe = None
@@ -90,6 +107,11 @@ def run(directory, binary, profile_dir=None, max_server_mib=None):
             driver.stdin.flush()
         if driver.wait() != 0:
             raise RuntimeError(f"chaos driver failed (server status {server.poll() if server else None})")
+        if tcp_stats:
+            flags = ["-ant"] if sys.platform.startswith("linux") else ["-an", "-p", "tcp"]
+            lines = sp.check_output(["netstat", *flags], text=True, timeout=5).splitlines()
+            clients, listener = time_wait(lines, port)
+            print(f"TIME_WAIT client={clients} server={listener}", flush=True)
     finally:
         signal.alarm(0)
         stop(probe)
@@ -107,7 +129,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile-dir", type=Path, help="new directory for macOS heap and stack reports")
     parser.add_argument("--max-server-mib", type=int, help="fail on a sampled server RSS above this limit")
+    parser.add_argument("--tcp-stats", action="store_true",
+                        help="report loopback TIME_WAIT counts after each round (requires netstat)")
+    parser.add_argument("--repeat", type=int, default=1,
+                        help="consecutive isolated rounds, with one build")
     args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("--repeat must be positive")
     if args.max_server_mib is not None and args.max_server_mib <= 0:
         parser.error("--max-server-mib must be positive")
     profile_dir = args.profile_dir
@@ -128,6 +156,13 @@ if __name__ == "__main__":
     binary = Path(os.getenv("CARGO_TARGET_DIR", "target")) / "release/examples/chaos"
     signal.signal(signal.SIGALRM, interrupted)
     signal.signal(signal.SIGTERM, interrupted)
-    with tempfile.TemporaryDirectory(prefix="ds-chaos-", dir="/tmp") as temp:
-        signal.alarm(120)
-        run(Path(temp), binary, profile_dir, args.max_server_mib)
+    for index in range(1, args.repeat + 1):
+        output = profile_dir
+        if args.repeat > 1:
+            print(f"round={index}/{args.repeat}", flush=True)
+            if output:
+                output = output / f"round-{index}"
+                output.mkdir(mode=0o700)
+        with tempfile.TemporaryDirectory(prefix="ds-chaos-", dir="/tmp") as temp:
+            signal.alarm(120)
+            run(Path(temp), binary, output, args.max_server_mib, args.tcp_stats)
