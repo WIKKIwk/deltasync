@@ -151,6 +151,8 @@ struct State {
     snapshot: Option<snapshot::Snapshot>,
     #[cfg(feature = "axum")]
     socket_frame: Option<socket::CachedFrame>,
+    #[cfg(feature = "axum")]
+    many_frame: Option<axum::extract::ws::Utf8Bytes>,
     history: VecDeque<Entry>,
     bytes: usize,
     retention: Retention,
@@ -168,6 +170,10 @@ impl State {
                 self.socket_frame = None;
             }
             self.bytes -= self.history.pop_front().unwrap().change.get().len();
+            #[cfg(feature = "axum")]
+            if self.history.is_empty() {
+                self.many_frame = None;
+            }
         }
     }
 }
@@ -202,6 +208,8 @@ impl Feed {
             snapshot: None,
             #[cfg(feature = "axum")]
             socket_frame: None,
+            #[cfg(feature = "axum")]
+            many_frame: None,
             history: VecDeque::new(),
             bytes: 0,
             retention,
@@ -242,16 +250,25 @@ impl Feed {
         if let Some(snapshot) = snapshot {
             snapshot.invalidate(view, &change);
         }
-        let change = to_raw_value(&change).unwrap();
+        let encoded = to_raw_value(&change).unwrap();
         state.cursor.rev += 1;
         let cursor = state.cursor;
-        state.bytes += change.get().len();
+        let encoded_len = encoded.get().len();
+        state.bytes += encoded_len;
         state.history.push_back(Entry {
             rev: cursor.rev,
             at: Instant::now(),
-            change,
+            change: encoded,
         });
         state.trim();
+        #[cfg(feature = "axum")]
+        {
+            state.many_frame = if state.history.is_empty() {
+                None
+            } else {
+                socket::shared_patch(cursor, &change, encoded_len)
+            };
+        }
         // Keep publications ordered by taking the watch write lock before
         // releasing the feed. Wake subscribers only after they can read it.
         self.updates.send_modify(move |latest| {

@@ -124,3 +124,33 @@ async fn a_blocked_snapshot_still_times_out() {
     tokio::task::yield_now().await;
     assert!(matches!(socket.next().await, Some(Err(_)) | None));
 }
+
+#[tokio::test]
+async fn a_shared_feed_negotiates_batch_support_per_socket() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let rows = |s| {
+        (1..=12)
+            .map(|id| json!({"id":id.to_string(),"status":s}))
+            .collect()
+    };
+    let feed = Feed::new(rows(0)).unwrap();
+    let app = Router::new().route("/queue", feed.route());
+    let mut original = connect(app.clone(), Value::Null).await;
+    let start = read(&mut original).await;
+    let mut compact = common::handshake(app).await;
+    compact
+        .send(Message::text(r#"{"v":1,"set_many":true}"#))
+        .await
+        .unwrap();
+    assert_eq!(read(&mut compact).await, start);
+    feed.publish(rows(4)).unwrap();
+    let legacy = read(&mut original).await;
+    let grouped = read(&mut compact).await;
+    assert_eq!(legacy["cursor"], grouped["cursor"]);
+    assert_eq!(legacy["base"], grouped["base"]);
+    let patches = legacy["changes"][0]["set"].as_object().unwrap();
+    let shared = &grouped["changes"][0]["set_many"];
+    assert_eq!(shared["ids"], json!(patches.keys().collect::<Vec<_>>()));
+    assert!(patches.values().all(|p| p == &shared["fields"]));
+}

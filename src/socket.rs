@@ -23,6 +23,50 @@ pub fn websocket_upgrade<F>(upgrade: WebSocketUpgrade<F>) -> WebSocketUpgrade<F>
 struct Hello {
     v: u8,
     cursor: Option<Cursor>,
+    #[serde(default)]
+    set_many: bool,
+}
+
+// Keep v1 history and its retention accounting unchanged. Only the
+// most recent single-step patch may have an alternative encoding.
+pub(super) fn shared_patch(
+    cursor: Cursor,
+    change: &serde_json::Value,
+    encoded_len: usize,
+) -> Option<Utf8Bytes> {
+    if encoded_len > 256 * 1024 {
+        return None;
+    }
+    let sets = change.get("set")?.as_object()?;
+    if change.as_object()?.len() != 1 || !(4..=4096).contains(&sets.len()) {
+        return None;
+    }
+    let fields = sets.values().next()?;
+    // Restrict grouping to scalar fields with exact equality. For example,
+    // -0.0 and 0.0 compare equal but have different JSON representations.
+    if fields
+        .as_object()?
+        .values()
+        .any(|v| v.is_f64() || v.is_array() || v.is_object())
+        || !sets.values().all(|v| v == fields)
+    {
+        return None;
+    }
+    let ids = sets.keys().collect::<Vec<_>>();
+    let compact = serde_json::json!({"set_many":{"ids":ids,"fields":fields}});
+    let body = serde_json::to_string(&compact).unwrap();
+    if body.len() >= encoded_len {
+        return None;
+    }
+    Some(
+        format!(
+            r#"{{"v":1,"base":{},"cursor":{},"changes":[{}]}}"#,
+            cursor.rev - 1,
+            serde_json::to_string(&cursor).unwrap(),
+            body
+        )
+        .into(),
+    )
 }
 
 // One entry per feed, cleared on publish or history eviction. Slow sockets
@@ -42,9 +86,15 @@ impl AsRef<[u8]> for SharedText {
 }
 
 impl Feed {
-    fn socket_frame(&self, from: Option<Cursor>) -> (Cursor, Utf8Bytes) {
+    fn socket_frame(&self, from: Option<Cursor>, set_many: bool) -> (Cursor, Utf8Bytes) {
         let mut state = self.state.lock().unwrap();
         let base = state.replay_base(from);
+        if set_many
+            && base.is_some_and(|c| state.cursor.rev - c.rev == 1)
+            && let Some(frame) = &state.many_frame
+        {
+            return (state.cursor, frame.clone());
+        }
         if let Some(cached) = &state.socket_frame
             && cached.base == base
         {
@@ -80,7 +130,12 @@ impl Feed {
         else {
             return;
         };
-        let Ok(Hello { v: 1, mut cursor }) = serde_json::from_str(&hello) else {
+        let Ok(Hello {
+            v: 1,
+            mut cursor,
+            set_many,
+        }) = serde_json::from_str(&hello)
+        else {
             return;
         };
         drop(hello);
@@ -92,7 +147,7 @@ impl Feed {
         let mut heartbeat = None;
         let mut awaiting_pong = false;
         loop {
-            let (next, text) = self.socket_frame(cursor);
+            let (next, text) = self.socket_frame(cursor, set_many);
             cursor = Some(next);
             if !send(&mut socket, Message::Text(text)).await {
                 return;
@@ -147,22 +202,22 @@ mod tests {
     fn shares_snapshot_and_replay_only_for_the_same_view_and_gap() {
         let feed = Feed::new(rows(0)).unwrap();
         let snapshot = feed.sync(None);
-        let (_, initial) = feed.socket_frame(None);
+        let (_, initial) = feed.socket_frame(None, false);
         assert_eq!(initial.as_ptr(), snapshot.text.as_ptr());
         let base = Some(snapshot.cursor);
         let one = feed.publish(rows(1)).unwrap();
-        let (_, first) = feed.socket_frame(base);
-        let (_, second) = feed.socket_frame(base);
+        let (_, first) = feed.socket_frame(base, false);
+        let (_, second) = feed.socket_frame(base, false);
         assert_eq!(first.as_ptr(), second.as_ptr());
         assert_eq!(first.as_str(), feed.sync(base).text.as_ref());
         feed.publish(rows(2)).unwrap();
-        let (_, both) = feed.socket_frame(base);
+        let (_, both) = feed.socket_frame(base, false);
         assert_ne!(both, first);
         assert_eq!(both.as_str(), feed.sync(base).text.as_ref());
         let foreign = Feed::new(rows(42)).unwrap().sync(None).cursor;
         let future = Cursor { rev: 3, ..one };
         for from in [Some(one), Some(foreign), Some(future), None, base] {
-            let (cursor, text) = feed.socket_frame(from);
+            let (cursor, text) = feed.socket_frame(from, false);
             let expected = feed.sync(from);
             assert_eq!(cursor, expected.cursor);
             assert_eq!(text.as_str(), expected.text.as_ref());
@@ -171,13 +226,84 @@ mod tests {
     }
 
     #[test]
+    fn grouped_frames_respect_negotiation_history_and_retention() {
+        let rows = |status| {
+            ["1", "01", "a\"", "ü"]
+                .map(|id| json!({"id":id,"state":status}))
+                .to_vec()
+        };
+        let feed = Feed::new(rows(0)).unwrap();
+        let base = Some(feed.sync(None).cursor);
+        let first = Some(feed.publish(rows(1)).unwrap());
+        let (_, compact) = feed.socket_frame(base, true);
+        let frame: Value = serde_json::from_str(&compact).unwrap();
+        assert_eq!(
+            frame["changes"][0],
+            json!({"set_many":{"ids":["01","1","a\"","ü"],"fields":{"state":1}}})
+        );
+        assert_eq!(compact.as_ptr(), feed.socket_frame(base, true).1.as_ptr());
+        assert_eq!(
+            feed.socket_frame(base, false).1.as_str(),
+            feed.sync(base).text.as_ref()
+        );
+        feed.publish(rows(2)).unwrap();
+        let foreign = Feed::new(rows(0)).unwrap().publish(rows(1)).unwrap();
+        for from in [None, base, Some(foreign)] {
+            assert_eq!(
+                feed.socket_frame(from, true).1.as_str(),
+                feed.sync(from).text.as_ref()
+            );
+        }
+        assert!(
+            feed.socket_frame(first, true)
+                .1
+                .as_str()
+                .contains("set_many")
+        );
+        feed.state.lock().unwrap().retention.age = Duration::ZERO;
+        assert_eq!(
+            feed.socket_frame(first, true).1.as_str(),
+            feed.sync(None).text.as_ref()
+        );
+        assert!(feed.state.lock().unwrap().many_frame.is_none());
+    }
+
+    #[test]
+    fn ineligible_batches_stay_on_the_original_wire_path() {
+        let cursor = Cursor {
+            epoch: [0; 4],
+            rev: 1,
+        };
+        let patch =
+            json!({"set":{"a":{"state":1},"b":{"state":1},"c":{"state":1},"d":{"state":1}}});
+        for (key, value) in [
+            ("remove", json!(["old"])),
+            ("edit", json!({"ops":[]})),
+            ("unset", json!({"a":["v"]})),
+        ] {
+            let mut change = patch.clone();
+            change[key] = value;
+            assert!(shared_patch(cursor, &change, 200).is_none());
+        }
+        let mut different = patch;
+        different["set"]["d"]["state"] = json!(2);
+        assert!(shared_patch(cursor, &different, 200).is_none());
+        for v in [json!(-0.0), json!({"nested":1}), json!([1])] {
+            for fields in different["set"].as_object_mut().unwrap().values_mut() {
+                fields["state"] = v.clone();
+            }
+            assert!(shared_patch(cursor, &different, 200).is_none());
+        }
+    }
+
+    #[test]
     fn cached_replay_cannot_outlive_retention() {
         let feed = Feed::new(rows(0)).unwrap();
         let base = Some(feed.sync(None).cursor);
         feed.publish(rows(1)).unwrap();
-        let (_, delta) = feed.socket_frame(base);
+        let (_, delta) = feed.socket_frame(base, false);
         feed.state.lock().unwrap().retention.age = Duration::ZERO;
-        let (_, fallback) = feed.socket_frame(base);
+        let (_, fallback) = feed.socket_frame(base, false);
         assert_ne!(delta, fallback);
         assert_eq!(fallback.as_str(), feed.sync(None).text.as_ref());
     }
