@@ -20,6 +20,10 @@ use tokio_tungstenite::{
 
 const ROWS: usize = 100_000;
 const CLIENTS: usize = 2_000;
+// A macOS listener commonly admits 128 pending accepts. Keep headroom for
+// probes and application connections without limiting established clients.
+const OPEN_LIMIT: usize = 96;
+const COLD_LIMIT: usize = 32;
 const QUERY: &str = "SELECT id,status FROM orders";
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -64,7 +68,9 @@ async fn serve(pool: PgPool, port: u16) {
 }
 
 async fn open(url: &str, hello: &str) -> Socket {
-    let (mut socket, _) = connect_async(url).await.unwrap();
+    let (mut socket, _) = connect_async(url)
+        .await
+        .expect("WebSocket opening failed before hello");
     socket.send(Message::text(hello.to_owned())).await.unwrap();
     socket
 }
@@ -164,12 +170,20 @@ impl View {
     async fn join(&mut self, url: &str, replay: Option<usize>) -> Vec<Socket> {
         let hello = json!({"v":1,"cursor":self.cursor}).to_string();
         let hello = hello.as_str();
-        // A server restart invalidates every cursor. Bound concurrent cold
-        // transfers, keeping all completed sockets connected for the next edit.
-        let width = if replay.is_some() { CLIENTS } else { 32 };
+        // Queue the whole wave at once. Free each admission slot as soon as
+        // the upgrade and hello finish, before waiting for the first reply.
+        let width = if replay.is_some() {
+            CLIENTS
+        } else {
+            COLD_LIMIT
+        };
+        let slots = tokio::sync::Semaphore::new(OPEN_LIMIT);
+        let slots = &slots;
         let mut pending = stream::iter(0..CLIENTS)
             .map(|_| async move {
+                let permit = slots.acquire().await.unwrap();
                 let mut socket = open(url, hello).await;
+                drop(permit);
                 let frame = read(&mut socket).await;
                 if replay.is_none() {
                     // Release the load generator's multi-MiB read buffer.
@@ -367,6 +381,7 @@ async fn run(dir: &Path, pool: PgPool) {
         .unwrap();
     let port = request("start").parse::<u16>().unwrap();
     let url = format!("ws://127.0.0.1:{port}/orders");
+    eprintln!("wave={CLIENTS} open_limit={OPEN_LIMIT} cold_limit={COLD_LIMIT}");
     let mut cold = open(&url, r#"{"v":1}"#).await;
     let baseline = read(&mut cold).await;
     let mut view = View::snapshot(&baseline);
