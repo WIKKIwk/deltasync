@@ -37,10 +37,10 @@ async fn flat(pool: &PgPool) -> PgSource {
     PgSource::keyed("bench_changes", SELECT, "priority", None).unwrap()
 }
 
-async fn serve(grouped: bool) {
+async fn serve(mode: Option<history::Mode>) {
     let pool = pool().await;
-    let source = if grouped {
-        history::setup(&pool).await
+    let source = if let Some(mode) = mode {
+        history::setup(&pool, mode).await
     } else {
         flat(&pool).await
     };
@@ -62,14 +62,14 @@ async fn serve(grouped: bool) {
 #[derive(Clone, Copy)]
 enum Edit {
     Status,
-    FullHistory,
+    History(history::Mode),
     Move,
     Mixed,
 }
 impl Edit {
     fn params(self, step: usize) -> (i64, i32) {
         match self {
-            Self::Status | Self::FullHistory => ((step * 7919 % ROWS + 1) as i64, step as i32),
+            Self::Status | Self::History(_) => ((step * 7919 % ROWS + 1) as i64, step as i32),
             Self::Mixed => (1, -(step as i32)),
             Self::Move => ((ROWS + 1 - step) as i64, -(step as i32)),
         }
@@ -77,7 +77,7 @@ impl Edit {
 
     fn field(self) -> &'static str {
         match self {
-            Self::Status | Self::FullHistory | Self::Mixed => "status",
+            Self::Status | Self::History(_) | Self::Mixed => "status",
             Self::Move => "priority",
         }
     }
@@ -88,7 +88,7 @@ impl Edit {
         assert_eq!(frame["changes"].as_array().unwrap().len(), 1);
         let change = &frame["changes"][0];
         let (id, value) = self.params(step);
-        if matches!(self, Self::FullHistory) {
+        if matches!(self, Self::History(_)) {
             let group = history::owner(id as usize);
             assert_eq!(change["set"].as_object().unwrap().len(), 1);
             history::verify(&change["set"][group.to_string()]["history"], group, step);
@@ -133,7 +133,7 @@ impl Driver {
         );
         let mixed = matches!(edit, Edit::Mixed);
         let width = if mixed { WIDTH } else { 1 };
-        let read_width = if matches!(edit, Edit::FullHistory) {
+        let read_width = if matches!(edit, Edit::History(history::Mode::Full)) {
             history::OWNERS
         } else {
             width
@@ -209,7 +209,8 @@ impl Driver {
     }
 }
 
-async fn run(grouped: bool) {
+async fn run(mode: Option<history::Mode>) {
+    let grouped = mode.is_some();
     let db = pool().await;
     let resources = Resources::new();
     let url = format!("ws://{ADDR}/orders");
@@ -289,9 +290,9 @@ async fn run(grouped: bool) {
         rx,
         revision: 0,
     };
-    if grouped {
-        let _ = driver.measure(Edit::FullHistory, 2, 0).await;
-        let history = driver.measure(Edit::FullHistory, 10, 2).await;
+    if let Some(mode) = mode {
+        let _ = driver.measure(Edit::History(mode), 2, 0).await;
+        let history = driver.measure(Edit::History(mode), 10, 2).await;
         let result = json!({"history":history,"rows":ROWS,"clients":CLIENTS,"owners":history::OWNERS,
             "cold_ms":cold_ms,"cold_json_bytes":size,"join":joined,"hello_bytes":hello.len()*CLIENTS,
             "ack_bytes":ack_bytes});
@@ -310,14 +311,15 @@ async fn run(grouped: bool) {
 
 #[tokio::main(worker_threads = 2)]
 async fn main() {
-    let grouped = match std::env::var("BENCH_HISTORY").as_deref() {
-        Err(std::env::VarError::NotPresent) => false,
-        Ok("full") => true,
+    let mode = match std::env::var("BENCH_HISTORY").as_deref() {
+        Err(std::env::VarError::NotPresent) => None,
+        Ok("full") => Some(history::Mode::Full),
+        Ok("incremental") => Some(history::Mode::Incremental),
         _ => panic!("invalid BENCH_HISTORY"),
     };
     match std::env::args().nth(1).as_deref() {
-        Some("serve") => serve(grouped).await,
-        Some("clients") => timeout(Duration::from_secs(60), run(grouped))
+        Some("serve") => serve(mode).await,
+        Some("clients") => timeout(Duration::from_secs(60), run(mode))
             .await
             .expect("load test exceeded 60s"),
         _ => panic!("expected serve or clients"),
