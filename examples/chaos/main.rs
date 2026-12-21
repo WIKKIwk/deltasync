@@ -257,6 +257,17 @@ async fn available(url: &str) -> bool {
     }
 }
 
+// Call only after verify() has compared every row with an ordered SQL read.
+fn dart(dir: &Path, stage: &str, view: &View) {
+    std::fs::write(
+        dir.join("expected.json"),
+        serde_json::to_vec(&json!({"cursor":view.cursor,"rows":view.rows})).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(request(stage), "ok");
+    eprintln!("Dart {stage} verified={ROWS}");
+}
+
 async fn database_crash(
     dir: &Path,
     pool: PgPool,
@@ -298,7 +309,7 @@ async fn database_crash(
     (pool, sockets)
 }
 
-async fn restart(pool: &PgPool, url: &str, sockets: Vec<Socket>, view: &mut View) {
+async fn restart(dir: &Path, pool: &PgPool, url: &str, sockets: Vec<Socket>, view: &mut View) {
     request("kill");
     disconnected(sockets).await;
     edit(pool, 99999).await;
@@ -314,6 +325,8 @@ async fn restart(pool: &PgPool, url: &str, sockets: Vec<Socket>, view: &mut View
     edit(pool, 99).await;
     deliver(&mut sockets, view).await;
     verify(pool, &view.rows).await;
+    eprintln!("post-update server_rss_kib={}", request("rss"));
+    dart(dir, "server", view);
     eprintln!(
         "server restart ready_ms={} fresh_snapshots={CLIENTS} total_ms={} live=ok",
         ready.as_millis(),
@@ -382,8 +395,10 @@ async fn run(dir: &Path, pool: PgPool) {
     edit(&pool, 77).await;
     deliver(&mut sockets, &mut view).await;
     verify(&pool, &view.rows).await;
+    dart(dir, "cache", &view);
     let (pool, sockets) = database_crash(dir, pool, &url, sockets, &mut view).await;
-    restart(&pool, &url, sockets, &mut view).await;
+    dart(dir, "database", &view);
+    restart(dir, &pool, &url, sockets, &mut view).await;
 }
 
 #[tokio::main]

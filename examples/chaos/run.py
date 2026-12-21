@@ -18,7 +18,7 @@ def stop(process):
 def run(directory, binary):
     data = directory / "data"
     log = directory / "postgres.log"
-    server = driver = None
+    server = driver = probe = None
 
     def pg(*args):
         sp.run(["pg_ctl", "-D", data, "-l", log, "-w", "-t", "15", *args],
@@ -44,6 +44,17 @@ def run(directory, binary):
                                   stdout=sp.PIPE, text=True)
                 port = str(int(server.stdout.readline()))
                 reply = port
+            elif command in ("cache", "database", "server"):
+                if command == "cache":
+                    probe = sp.Popen(["dart", "run", "tool/chaos.dart", port, directory],
+                                     cwd="dart", stdin=sp.PIPE, stdout=sp.PIPE, text=True)
+                else:
+                    probe.stdin.write(command + "\n")
+                    probe.stdin.flush()
+                if probe.stdout.readline().strip() != command:
+                    raise RuntimeError(f"Dart failed during {command}")
+                if command == "server" and probe.wait(timeout=10) != 0:
+                    raise RuntimeError("Dart did not shut down cleanly")
             elif command == "rss":
                 reply = sp.check_output(["ps", "-o", "rss=", "-p", str(server.pid)],
                                         text=True).strip()
@@ -62,6 +73,7 @@ def run(directory, binary):
             raise RuntimeError(f"chaos driver failed (server status {server.poll() if server else None})")
     finally:
         signal.alarm(0)
+        stop(probe)
         stop(driver)
         stop(server)
         if (data / "postmaster.pid").exists():
@@ -82,6 +94,8 @@ if __name__ == "__main__":
         resource.setrlimit(resource.RLIMIT_NOFILE, (8192, hard))
     sp.run(["cargo", "build", "--locked", "--release", "--features",
             "postgres", "--example", "chaos"], check=True)
+    sp.run(["dart", "pub", "get", "--enforce-lockfile"], cwd="dart",
+           stdout=sp.DEVNULL, check=True)
     binary = Path(os.getenv("CARGO_TARGET_DIR", "target")) / "release/examples/chaos"
     signal.signal(signal.SIGALRM, interrupted)
     signal.signal(signal.SIGTERM, interrupted)
