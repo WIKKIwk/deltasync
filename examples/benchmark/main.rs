@@ -45,6 +45,11 @@ async fn serve(mode: Option<history::Mode>) {
     } else {
         flat(&pool).await
     };
+    let source = if snapshot::verify_projection() {
+        snapshot::project(source)
+    } else {
+        source
+    };
     source
         .install_trigger(&pool, "public", "bench_orders")
         .await
