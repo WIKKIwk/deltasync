@@ -20,7 +20,7 @@ The Rust and Dart snippets pin tested Git commits. Git must have read access to 
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "e6919853b25fbb28252c1c5d1de91f6cd81a93dd" }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "86537aa0ccea6544f1fc7cfa126fc36b305345d4" }
 axum = "0.8"
 serde_json = "1"
 ```
@@ -44,6 +44,8 @@ Use unique, nonempty string IDs. Each publish supplies the complete ordered view
 
 **Authorization belongs to the host.** Everyone admitted to a route sees the whole feed. For personalized data, authorize the request, select the corresponding feed on the server and call `feed.serve(socket)` after upgrade. The host must disconnect revoked subscriptions. Never use a client cursor as proof of access.
 
+Current Dart clients negotiate `set_many` automatically. Identical scalar updates can share a single field map. Older clients continue to receive ordinary `set` changes. No database migration is required. See the [rank move and batch measurements](docs/grouped-moves.md).
+
 Both `Feed::route()` and `PgFeed::route()` apply the smaller WebSocket read buffer and share encoded updates automatically. The incoming message limit stays at 4 KiB. Custom Axum handlers can apply the same buffer settings after authorization with `deltasync::websocket_upgrade(upgrade).on_upgrade(move |socket| feed.serve(socket))`. The initial reply goes out without waiting for the first heartbeat. See the [2,000-client memory measurements](docs/websocket-memory.md) and [snapshot and connection timings](docs/startup.md).
 
 ## Connect PostgreSQL
@@ -52,7 +54,7 @@ Enable `postgres` to use an existing SQLx 0.8 pool. The default build skips SQLx
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "e6919853b25fbb28252c1c5d1de91f6cd81a93dd", features = ["postgres"] }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "86537aa0ccea6544f1fc7cfa126fc36b305345d4", features = ["postgres"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
@@ -241,7 +243,7 @@ dependencies:
   deltasync:
     git:
       url: https://github.com/WIKKIwk/deltasync.git
-      ref: 111661e2b27fd2c2961c4d240c5a0381788178cb
+      ref: 86537aa0ccea6544f1fc7cfa126fc36b305345d4
       path: dart
 ```
 
