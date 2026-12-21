@@ -189,3 +189,45 @@ async fn custom_and_legacy_upgrades_deliver_the_same_large_deltas() {
         assert_eq!(direct["changes"][0]["set"]["x"]["name"], name);
     }
 }
+
+#[tokio::test]
+async fn switching_authorized_feeds_uses_the_selected_snapshot_and_replay() {
+    // The host selects a feed after authorization. The two users have
+    // overlapping row IDs, the same endpoint and matching revision numbers.
+    let route = |feed: &Feed| Router::new().route("/queue", feed.route());
+    let a = Feed::new(vec![json!({"id":"1","label":"A"})]).unwrap();
+    let b = Feed::new(vec![json!({"id":"1","label":"B"})]).unwrap();
+    let mut first = connect(route(&a), Value::Null).await;
+    let previous = read(&mut first).await;
+    drop(first);
+    let mut next = connect(route(&b), previous["cursor"].clone()).await;
+    let snapshot = read(&mut next).await;
+    assert_eq!(snapshot["rows"], json!([{"id":"1","label":"B"}]));
+    assert_ne!(snapshot["cursor"]["epoch"], previous["cursor"]["epoch"]);
+    assert!(snapshot.get("changes").is_none());
+
+    a.publish(vec![json!({"id":"1","label":"A2"})]).unwrap();
+    b.publish(vec![json!({"id":"1","label":"B2"})]).unwrap();
+    let live = read(&mut next).await;
+    assert_eq!(live["changes"], json!([{"set":{"1":{"label":"B2"}}}]));
+    let mut resumed = connect(route(&b), snapshot["cursor"].clone()).await;
+    assert_eq!(read(&mut resumed).await, live);
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_connection_expires_before_any_feed_data_is_sent() {
+    use futures_util::{FutureExt, StreamExt};
+    use tokio::time::{Duration, advance};
+
+    let feed = Feed::new(vec![json!({"id":"1"})]).unwrap();
+    let mut client = common::handshake(Router::new().route("/queue", feed.route())).await;
+    tokio::task::yield_now().await;
+    advance(Duration::from_secs(9)).await;
+    assert!(client.next().now_or_never().is_none());
+    advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert!(matches!(
+        client.next().now_or_never(),
+        Some(None | Some(Err(_)))
+    ));
+}
