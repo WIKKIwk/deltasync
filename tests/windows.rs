@@ -213,3 +213,61 @@ async fn pipelined_resume_keeps_frames_independent_and_flushes_denials() {
     a.publish(rows(3)).unwrap();
     assert_eq!(frame(&mut s, 1).await["base"], 0);
 }
+
+#[tokio::test]
+async fn negotiated_resume_checks_each_view_and_rejects_invalid_pairs() {
+    let a = Feed::new(rows(0)).unwrap();
+    let b = Feed::new(rows(1)).unwrap();
+    let windows = Windows::new()
+        .with("left", a.clone())
+        .with("right", b.clone());
+    let request = |id: u32, name: &str, feed: &Feed| json!({"v":1,"op":"open","window":name,"id":id,"cursor":feed.sync(None).cursor});
+    let left = request(1, "left", &a);
+    let right = request(2, "right", &b);
+    let pair = |x: &Value, y: &Value| Message::text(json!([x, y]).to_string());
+    let connect_pair = || {
+        common::handshake_with_protocol(
+            Router::new().route("/queue", windows.route()),
+            Some("deltasync.resume.v1"),
+        )
+    };
+    let mut s = connect_pair().await;
+    s.send(pair(&left, &right)).await.unwrap();
+    for (id, expected) in [(1, &left), (2, &right)] {
+        let ack = frame(&mut s, id).await;
+        assert_eq!(ack["cursor"], expected["cursor"]);
+        assert_eq!(ack["changes"], json!([]));
+    }
+    b.publish(rows(3)).unwrap();
+    assert_eq!(frame(&mut s, 2).await["base"], 0);
+    let mut s = connect_pair().await;
+    s.send(pair(&request(1, "missing", &a), &right))
+        .await
+        .unwrap();
+    assert_eq!(read(&mut s, 1).await, "!denied");
+    assert_eq!(frame(&mut s, 2).await["base"], 0);
+    let mut s = connect_pair().await;
+    s.send(pair(&left, &request(2, "left", &a))).await.unwrap();
+    assert_eq!(frame(&mut s, 1).await["cursor"], left["cursor"]);
+    assert_eq!(read(&mut s, 2).await, "!busy");
+    for (mut client, message) in [
+        (connect(&windows).await, pair(&left, &right)),
+        (connect_pair().await, pair(&left, &left)),
+        (
+            connect_pair().await,
+            pair(&left, &json!({"v":1,"op":"open","window":"right","id":2})),
+        ),
+        (
+            connect_pair().await,
+            Message::text(json!([left, right, right]).to_string()),
+        ),
+    ] {
+        client.send(message).await.unwrap();
+        assert!(matches!(
+            timeout(Duration::from_secs(2), client.next())
+                .await
+                .unwrap(),
+            None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+        ));
+    }
+}

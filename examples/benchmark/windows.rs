@@ -65,13 +65,37 @@ struct Arrival {
     frame: Value,
 }
 
-async fn join(index: usize, side: Option<usize>, cursors: &[Value], tx: mpsc::Sender<Arrival>) {
+async fn join(
+    index: usize,
+    side: Option<usize>,
+    cursors: &[Value],
+    tx: mpsc::Sender<Arrival>,
+    paired: bool,
+) {
     let route = side.map_or("windows", |i| NAMES[i]);
     let config = WebSocketConfig::default().read_buffer_size(512);
-    let (mut socket, _) =
-        connect_async_with_config(format!("ws://{ADDR}/{route}"), Some(config), false)
-            .await
-            .unwrap();
+    use tokio_tungstenite::tungstenite::{
+        client::IntoClientRequest, http::header::SEC_WEBSOCKET_PROTOCOL,
+    };
+    let mut request = format!("ws://{ADDR}/{route}")
+        .into_client_request()
+        .unwrap();
+    if paired {
+        request.headers_mut().insert(
+            SEC_WEBSOCKET_PROTOCOL,
+            "deltasync.resume.v1".parse().unwrap(),
+        );
+    }
+    let (mut socket, response) = connect_async_with_config(request, Some(config), false)
+        .await
+        .unwrap();
+    if paired {
+        assert_eq!(
+            response.headers()[SEC_WEBSOCKET_PROTOCOL],
+            "deltasync.resume.v1"
+        );
+    }
+    let mut opens = Vec::new();
     for (i, cursor) in cursors.iter().enumerate() {
         if side.is_some_and(|s| s != i) {
             continue;
@@ -82,7 +106,18 @@ async fn join(index: usize, side: Option<usize>, cursors: &[Value], tx: mpsc::Se
             hello["id"] = json!(i + 1);
             hello["window"] = json!(NAMES[i]);
         }
-        socket.send(Message::text(hello.to_string())).await.unwrap();
+        if paired {
+            opens.push(hello);
+        } else {
+            socket.send(Message::text(hello.to_string())).await.unwrap();
+        }
+    }
+    if paired {
+        assert_eq!(opens.len(), 2);
+        socket
+            .send(Message::text(serde_json::to_string(&opens).unwrap()))
+            .await
+            .unwrap();
     }
     let mut acked = [false; 2];
     for _ in 0..if side.is_some() { 1 } else { 2 } {
@@ -191,11 +226,12 @@ impl Driver {
 }
 
 pub async fn run() {
-    let (shared, readers) = match std::env::var("BENCH_WINDOWS").as_deref() {
-        Ok("shared") => (true, CLIENTS),
-        Ok("separate") => (false, CLIENTS),
-        Ok("equal-sockets") => (false, CLIENTS / 2),
-        _ => panic!("expected BENCH_WINDOWS=shared, separate or equal-sockets"),
+    let (shared, readers, paired) = match std::env::var("BENCH_WINDOWS").as_deref() {
+        Ok("shared") => (true, CLIENTS, false),
+        Ok("resume") => (true, CLIENTS, true),
+        Ok("separate") => (false, CLIENTS, false),
+        Ok("equal-sockets") => (false, CLIENTS / 2, false),
+        _ => panic!("expected BENCH_WINDOWS=shared, resume, separate or equal-sockets"),
     };
     let db = pool().await;
     let resources = Resources::new();
@@ -230,7 +266,7 @@ pub async fn run() {
             } else {
                 (i / 2, Some(i % 2))
             };
-            join(index, side, &cursors, tx.clone())
+            join(index, side, &cursors, tx.clone(), paired)
         })
         .buffer_unordered(48)
         .collect::<Vec<_>>()
@@ -252,6 +288,6 @@ pub async fn run() {
     println!(
         "BENCH_RESULT {}",
         json!({"rows":ROWS,"sockets":sockets,"readers":readers,"windows":readers*2,
-    "shared":shared,"join_ms":join_ms,"joined":joined,"one":one,"both":both,"revisions":driver.revisions})
+    "shared":shared,"paired":paired,"join_ms":join_ms,"joined":joined,"one":one,"both":both,"revisions":driver.revisions})
     );
 }

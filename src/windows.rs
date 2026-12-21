@@ -39,6 +39,7 @@ pub struct Windows {
 }
 
 const LIMIT: usize = 32;
+const RESUME_PROTOCOL: &str = "deltasync.resume.v1";
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Op {
@@ -58,9 +59,19 @@ struct Command {
     set_many: bool,
 }
 
+impl Command {
+    fn resume_after(&self, last: u32) -> bool {
+        self.v == 1
+            && self.id > last
+            && matches!(self.op, Op::Open)
+            && self.window.is_some()
+            && self.cursor.is_some()
+    }
+}
+
 struct Active<'a> {
     id: u32,
-    name: String,
+    name: &'a str,
     feed: &'a Feed,
     cursor: Option<Cursor>,
     set_many: bool,
@@ -101,7 +112,7 @@ fn live_updates(
 }
 
 impl<'a> Active<'a> {
-    fn new(source: &'a WindowFeed, name: String, cmd: Command) -> Option<Self> {
+    fn new(source: &'a WindowFeed, name: &'a str, cmd: Command) -> Option<Self> {
         let feed = match source {
             WindowFeed::Memory(feed) => feed,
             #[cfg(feature = "postgres")]
@@ -178,7 +189,14 @@ impl Windows {
     pub fn route<S: Clone + Send + Sync + 'static>(&self) -> MethodRouter<S> {
         let windows = self.clone();
         get(move |upgrade: WebSocketUpgrade| async move {
-            websocket_upgrade(upgrade).on_upgrade(move |socket| windows.serve(socket))
+            let upgrade = websocket_upgrade(upgrade).protocols([RESUME_PROTOCOL]);
+            let upgrade = if upgrade.selected_protocol().is_some() {
+                // Two typical resume commands with a shared frame header.
+                upgrade.read_buffer_size(288)
+            } else {
+                upgrade
+            };
+            upgrade.on_upgrade(move |socket| windows.serve(socket))
         })
     }
 
@@ -186,17 +204,40 @@ impl Windows {
     pub async fn serve(self, mut socket: WebSocket) {
         let mut active = Vec::<Active>::with_capacity(2);
         let mut last = 0;
-        let mut pending = match timeout(Duration::from_secs(10), socket.recv()).await {
-            Ok(Some(Ok(Message::Text(text)))) => Some(serde_json::from_str::<Command>(&text)),
-            _ => return,
+        let Ok(Some(Ok(Message::Text(text)))) =
+            timeout(Duration::from_secs(10), socket.recv()).await
+        else {
+            return;
         };
+        // A negotiated first frame may contain exactly two warm opens.
+        // Validate both headers before accepting either subscription.
+        let (first, mut second) =
+            if socket.protocol().is_some_and(|p| p == RESUME_PROTOCOL) && text.starts_with('[') {
+                let Ok([a, b]) = serde_json::from_str::<[Command; 2]>(&text) else {
+                    return;
+                };
+                if !a.resume_after(0) || !b.resume_after(a.id) {
+                    return;
+                }
+                (a, Some(Box::new(b)))
+            } else {
+                let Ok(first) = serde_json::from_str::<Command>(&text) else {
+                    return;
+                };
+                (first, None)
+            };
+        drop(text);
+        let mut pending = Some(Ok(first));
         let period = Duration::from_secs(25);
-        let mut heartbeat = interval_at(Instant::now() + period, period);
+        let first_ping = Instant::now() + period;
+        let mut heartbeat = None;
         let mut awaiting_pong = false;
         loop {
             let command = if let Some(command) = pending.take() {
+                pending = second.take().map(|c| Ok(*c));
                 command
             } else {
+                let heartbeat = heartbeat.get_or_insert_with(|| interval_at(first_ping, period));
                 tokio::select! {
                     (i,update)=ready(&mut active), if !active.is_empty()=>{
                         let slot=&mut active[i];
@@ -226,7 +267,7 @@ impl Windows {
                     }
                 }
             };
-            let Ok(mut cmd) = command else {
+            let Ok(cmd) = command else {
                 return;
             };
             if cmd.v != 1 || cmd.id == 0 {
@@ -244,10 +285,10 @@ impl Windows {
                     }
                     let initial = last == 0;
                     last = id;
-                    let Some(name) = cmd.window.take() else {
+                    let Some(name) = cmd.window.as_deref() else {
                         return;
                     };
-                    let Some(source) = self.sources.get(&name) else {
+                    let Some((name, source)) = self.sources.get_key_value(name) else {
                         if !reply(&mut socket, id, "!denied").await {
                             return;
                         }
@@ -268,7 +309,7 @@ impl Windows {
                     let (next, frame) = slot.feed.window_frame(slot.cursor, slot.set_many, id);
                     // Only combine an empty first resume with a second open
                     // already available. Never wait for another command.
-                    if initial && slot.cursor == Some(next) {
+                    if initial && pending.is_none() && slot.cursor == Some(next) {
                         match socket.recv().now_or_never() {
                             Some(Some(Ok(Message::Text(text)))) => {
                                 pending = Some(serde_json::from_str(&text));
@@ -278,9 +319,8 @@ impl Windows {
                             _ => return,
                         }
                     }
-                    if matches!(&pending, Some(Ok(Command {
-                        v: 1, op: Op::Open, id, window: Some(_), cursor: Some(_), ..
-                    })) if *id > last)
+                    if slot.cursor == Some(next)
+                        && matches!(&pending, Some(Ok(command)) if command.resume_after(last))
                     {
                         // Every valid open sends a response, including a
                         // denial. That send flushes both distinct frames.
@@ -341,7 +381,7 @@ async fn wake_hint_cannot_starve_a_queued_neighbor() {
         .map(|(i, source)| {
             Active::new(
                 source,
-                i.to_string(),
+                ["left", "right"][i],
                 Command {
                     id: i as u32 + 1,
                     v: 1,
