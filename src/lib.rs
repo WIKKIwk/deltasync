@@ -10,6 +10,10 @@ mod socket;
 #[cfg(feature = "axum")]
 pub use socket::websocket_upgrade;
 #[cfg(feature = "axum")]
+mod transport;
+#[cfg(feature = "axum")]
+pub use transport::DeltaUpgrade;
+#[cfg(feature = "axum")]
 mod windows;
 #[cfg(feature = "axum")]
 pub use windows::{WindowFeed, Windows};

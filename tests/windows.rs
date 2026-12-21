@@ -275,3 +275,26 @@ async fn negotiated_resume_checks_each_view_and_rejects_invalid_pairs() {
         ));
     }
 }
+
+#[tokio::test]
+async fn queued_ack_precedes_large_fallback_and_both_windows_stay_live() {
+    let a = Feed::new(rows(1)).unwrap();
+    let big = json!({"id":"a", "note":"o‘zbek".repeat(20000)});
+    let b = Feed::new(vec![big.clone()]).unwrap();
+    let registry = Windows::new().with("a", a.clone()).with("b", b.clone());
+    let mut s = common::handshake_with_protocol(
+        Router::new().route("/queue", registry.route()),
+        Some("deltasync.resume.v1"),
+    )
+    .await;
+    // Valid on a, foreign on b. The second write must flush the first ACK.
+    let c = json!(a.sync(None).cursor);
+    let pair = json!([[1, "a", c["epoch"], 0, true], [2, "b", c["epoch"], 0, true]]);
+    s.send(Message::text(pair.to_string())).await.unwrap();
+    assert_eq!(frame(&mut s, 1).await["changes"], json!([]));
+    assert_eq!(frame(&mut s, 2).await["rows"][0], big);
+    a.publish(rows(3)).unwrap();
+    assert_eq!(frame(&mut s, 1).await["base"], 0);
+    b.publish(vec![]).unwrap();
+    assert_eq!(frame(&mut s, 2).await["base"], 0);
+}

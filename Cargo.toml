@@ -7,7 +7,7 @@ publish = false
 
 [features]
 default = ["axum"]
-axum = ["dep:axum", "dep:futures-util"]
+axum = ["dep:axum", "dep:futures-util", "dep:hyper", "dep:hyper-util", "dep:tokio-tungstenite", "dep:bytes", "tokio/io-util"]
 postgres = ["dep:sqlx", "dep:thiserror", "tokio/rt"]
 
 [dependencies]
@@ -15,7 +15,11 @@ futures-util = { version = "0.3", default-features = false, features = ["sink"],
 indexmap = "2"
 sqlx = { version = "0.8.6", optional = true, default-features = false, features = ["runtime-tokio", "postgres", "json", "uuid", "tls-rustls-ring"] }
 thiserror = { version = "2", optional = true }
-axum = { version = "0.8", features = ["ws"], optional = true }
+axum = { version = "0.8.9", features = ["ws"], optional = true }
+bytes = { version = "1", optional = true }
+hyper = { version = "1", optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"], optional = true }
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

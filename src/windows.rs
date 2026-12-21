@@ -1,10 +1,10 @@
 //! Independently resumable, named views over one authorized WebSocket.
-use crate::{Cursor, Feed, socket::send, websocket_upgrade};
+use crate::{Cursor, DeltaUpgrade, Feed, socket::send, transport::Transport};
 use axum::{
-    extract::ws::{Message, WebSocket, WebSocketUpgrade},
+    extract::ws::{Message, WebSocket},
     routing::{MethodRouter, get},
 };
-use futures_util::{FutureExt, SinkExt, Stream, stream};
+use futures_util::{FutureExt, Stream, stream};
 use serde::Deserialize;
 use std::{collections::HashMap, future::poll_fn, pin::Pin, sync::Arc, task::Poll, time::Duration};
 use tokio::{
@@ -178,7 +178,7 @@ async fn ready(active: &mut [Active<'_>]) -> (usize, Option<Cursor>) {
     .await
 }
 
-async fn reply(socket: &mut WebSocket, id: u32, body: &str) -> bool {
+async fn reply(socket: &mut Transport, id: u32, body: &str) -> bool {
     send(socket, Message::Text(format!("{id}\n{body}").into())).await
 }
 
@@ -207,14 +207,22 @@ impl Windows {
     /// Mount behind the application's authorization middleware.
     pub fn route<S: Clone + Send + Sync + 'static>(&self) -> MethodRouter<S> {
         let windows = self.clone();
-        get(move |upgrade: WebSocketUpgrade| async move {
-            let upgrade = websocket_upgrade(upgrade).protocols([RESUME_PROTOCOL]);
-            upgrade.on_upgrade(move |socket| windows.serve(socket))
+        get(move |upgrade: DeltaUpgrade| async move { windows.upgrade(upgrade) })
+    }
+
+    /// Upgrade after selecting an authorized registry for this account.
+    pub fn upgrade(self, upgrade: DeltaUpgrade) -> axum::response::Response {
+        upgrade.start(Some(RESUME_PROTOCOL), move |socket| {
+            self.serve_socket(socket)
         })
     }
 
     /// For per-account routing, build an authorized registry in the handler.
-    pub async fn serve(self, mut socket: WebSocket) {
+    pub async fn serve(self, socket: WebSocket) {
+        self.serve_socket(Transport::Axum(socket)).await
+    }
+
+    async fn serve_socket(self, mut socket: Transport) {
         let mut active = Vec::<Active>::with_capacity(2);
         let mut last = 0;
         let Ok(Some(Ok(Message::Text(text)))) =
@@ -338,8 +346,11 @@ impl Windows {
                         // Every valid open sends a response, including a
                         // denial. That send flushes both distinct frames.
                         if !matches!(
-                            timeout(Duration::from_secs(15), socket.feed(Message::Text(frame)))
-                                .await,
+                            timeout(
+                                Duration::from_secs(15),
+                                socket.write(Message::Text(frame), true)
+                            )
+                            .await,
                             Ok(Ok(()))
                         ) {
                             return;

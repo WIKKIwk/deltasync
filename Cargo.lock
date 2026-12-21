@@ -214,6 +214,7 @@ name = "deltasync"
 version = "0.2.0"
 dependencies = [
  "axum",
+ "bytes",
  "futures-util",
  "hyper",
  "hyper-util",

@@ -154,3 +154,38 @@ async fn a_shared_feed_negotiates_batch_support_per_socket() {
     assert_eq!(shared["ids"], json!(patches.keys().collect::<Vec<_>>()));
     assert!(patches.values().all(|p| p == &shared["fields"]));
 }
+
+#[tokio::test]
+async fn custom_and_legacy_upgrades_deliver_the_same_large_deltas() {
+    use axum::{extract::ws::WebSocketUpgrade, routing::get};
+    use deltasync::DeltaUpgrade;
+    let feed = Feed::new(vec![json!({"id":"x","name":"a"})]).unwrap();
+    let direct = feed.clone();
+    let old = feed.clone();
+    let mut one = connect(
+        Router::new().route(
+            "/queue",
+            get(move |up: DeltaUpgrade| async move { direct.upgrade(up) }),
+        ),
+        Value::Null,
+    )
+    .await;
+    let mut two = connect(
+        Router::new().route(
+            "/queue",
+            get(move |up: WebSocketUpgrade| async move {
+                deltasync::websocket_upgrade(up).on_upgrade(move |ws| old.serve(ws))
+            }),
+        ),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(read(&mut one).await, read(&mut two).await);
+    for n in [8192, 65536, 10] {
+        let name = "x".repeat(n);
+        feed.publish(vec![json!({"id":"x","name": name})]).unwrap();
+        let direct = read(&mut one).await;
+        assert_eq!(direct, read(&mut two).await);
+        assert_eq!(direct["changes"][0]["set"]["x"]["name"], name);
+    }
+}

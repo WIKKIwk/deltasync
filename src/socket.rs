@@ -1,4 +1,7 @@
-use super::{Cursor, Feed};
+use super::{
+    Cursor, DeltaUpgrade, Feed,
+    transport::{INPUT_LIMIT, READ_BUFFER, Transport},
+};
 use axum::{
     body::Bytes,
     extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade},
@@ -14,9 +17,9 @@ pub fn websocket_upgrade<F>(upgrade: WebSocketUpgrade<F>) -> WebSocketUpgrade<F>
     // A normal v1 hello or a masked 125-byte control frame fits in 160 bytes. Tungstenite
     // grows on demand up to the existing 4 KiB incoming message limit.
     upgrade
-        .read_buffer_size(160)
-        .max_frame_size(4096)
-        .max_message_size(4096)
+        .read_buffer_size(READ_BUFFER)
+        .max_frame_size(INPUT_LIMIT)
+        .max_message_size(INPUT_LIMIT)
 }
 
 #[derive(Deserialize)]
@@ -163,17 +166,22 @@ impl Feed {
     /// Every admitted socket can read this entire view.
     pub fn route<S: Clone + Send + Sync + 'static>(&self) -> MethodRouter<S> {
         let feed = self.clone();
-        get(move |upgrade: WebSocketUpgrade| async move {
-            websocket_upgrade(upgrade).on_upgrade(move |socket| feed.serve(socket))
+        get(move |upgrade: DeltaUpgrade| async move { feed.upgrade(upgrade) })
+    }
+
+    /// Upgrade after the host has authorized this feed.
+    pub fn upgrade(self, upgrade: DeltaUpgrade) -> axum::response::Response {
+        upgrade.start(None, move |socket| async move {
+            self.serve_socket(socket).await
         })
     }
 
     /// For dynamic authorization, select a Feed in the host's upgrade handler.
     pub async fn serve(self, socket: WebSocket) {
-        self.serve_socket(socket).await
+        self.serve_socket(Transport::Axum(socket)).await
     }
 
-    pub(crate) async fn serve_socket(&self, mut socket: WebSocket) {
+    pub(crate) async fn serve_socket(&self, mut socket: Transport) {
         let Ok(Some(Ok(Message::Text(hello)))) =
             timeout(Duration::from_secs(10), socket.recv()).await
         else {
@@ -224,14 +232,14 @@ impl Feed {
     }
 }
 
-pub(crate) async fn send(socket: &mut WebSocket, msg: Message) -> bool {
+pub(crate) async fn send(socket: &mut Transport, msg: Message) -> bool {
     use std::{future::poll_fn, task::Poll};
     use tokio::time::{Instant, timeout_at};
 
     // Most acknowledgments and deltas flush immediately. Create a timer
     // only for backpressure, keeping the original deadline and write.
     let deadline = Instant::now() + Duration::from_secs(15);
-    let mut write = std::pin::pin!(socket.send(msg));
+    let mut write = std::pin::pin!(socket.write(msg, false));
     match poll_fn(|cx| Poll::Ready(write.as_mut().poll(cx))).await {
         Poll::Ready(result) => result.is_ok(),
         Poll::Pending => matches!(Box::pin(timeout_at(deadline, write)).await, Ok(Ok(()))),
