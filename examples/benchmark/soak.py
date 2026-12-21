@@ -70,7 +70,7 @@ def trace(event, server, driver):
                 event[key.lower()] = int(count.strip().rstrip("."))
 
 
-def run(binary, directory, seconds, profile):
+def run(binary, directory, seconds, profile, legacy_buffer):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("PG", "BENCH_", "DELTASYNC_", "DATABASE_URL"))}
     data = directory / "data"
@@ -105,6 +105,8 @@ shared_preload_libraries = 'pg_stat_statements'
         command(*psql, "-d", database, "-c", "CREATE EXTENSION pg_stat_statements")
         env["DELTASYNC_BENCH_URL"] = f"postgresql://soak@localhost:{port}/{database}?host={directory}"
         env["BENCH_SET_MANY"] = "1"
+        if legacy_buffer:
+            env["BENCH_LEGACY_BUFFER"] = "1"
         if profile:
             env["BENCH_PROFILE"] = "1"
         server = sp.Popen([binary, "soak-serve"], stdout=sp.PIPE, env=env, text=True)
@@ -127,6 +129,7 @@ shared_preload_libraries = 'pg_stat_statements'
             else:
                 previous, pg = pg_sample(parent, previous)
                 if event["event"] == "start":
+                    event["legacy_buffer"] = legacy_buffer
                     event["startup"]["load_ms"] = float(info["load_ms"])
                     event["initial"]["postgres"] = pg
                 else:
@@ -146,6 +149,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", type=int, default=1800)
     parser.add_argument("--profile", action="store_true", help="record one server/client trace per revision")
+    parser.add_argument("--legacy-buffer", action="store_true", help="use the original client read buffer for A/B tests")
     args = parser.parse_args()
     if not 5 <= args.seconds <= 86400 or args.seconds % 5:
         parser.error("seconds must be a multiple of 5 between 5 and 86400")
@@ -158,4 +162,4 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGALRM, interrupt)
     with tempfile.TemporaryDirectory(prefix="ds-soak-", dir="/tmp") as tmp:
-        run(target / "release/examples/benchmark", Path(tmp), args.seconds, args.profile)
+        run(target / "release/examples/benchmark", Path(tmp), args.seconds, args.profile, args.legacy_buffer)

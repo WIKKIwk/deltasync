@@ -339,12 +339,18 @@ async fn run(mode: Option<history::Mode>, soak: Option<(u16, usize)>) {
     // Exclude process sampling from the wall clock and keep the old join
     // resource report for comparison with earlier benchmark runs.
     let joining = Instant::now();
+    // Keep the cold snapshot and existing short benchmark unchanged.
+    let compact = soak.is_some() && std::env::var_os("BENCH_LEGACY_BUFFER").is_none();
     let results = stream::iter(0..CLIENTS)
         .map(|client| {
             let (url, hello, tx, cursor) = (&url, &hello, tx.clone(), &cursor);
             async move {
                 let connect = Instant::now();
-                let (mut ws, _) = connect_async(url.as_str()).await.unwrap();
+                let config = compact.then(soak::client_config);
+                let (mut ws, _) =
+                    tokio_tungstenite::connect_async_with_config(url.as_str(), config, false)
+                        .await
+                        .unwrap();
                 let upgraded = Instant::now();
                 ws.send(Message::text(hello.clone())).await.unwrap();
                 let ack = ws.next().await.unwrap().unwrap().into_text().unwrap();

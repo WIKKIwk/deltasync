@@ -2,6 +2,14 @@
 use super::*;
 use std::collections::BTreeMap;
 
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+// Tungstenite clears up to read_buffer_size on each read attempt. A KiB fits
+// the compact batch. This is a read chunk size, not a frame or message limit.
+pub(super) fn client_config() -> WebSocketConfig {
+    WebSocketConfig::default().read_buffer_size(1024)
+}
+
 const RATE: usize = 2;
 const INTERVAL: usize = 30;
 
@@ -194,6 +202,19 @@ pub(super) async fn run(d: &mut Driver, seconds: usize, url: &str, cursor: &Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn small_read_chunks_still_accept_larger_frames() {
+        use tokio_tungstenite::tungstenite::{Message, WebSocket, protocol::Role};
+        let expected = Message::text("a".repeat(8192));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        WebSocket::from_raw_socket(&mut bytes, Role::Server, None)
+            .send(expected.clone())
+            .unwrap();
+        bytes.set_position(0);
+        let mut socket = WebSocket::from_raw_socket(bytes, Role::Client, Some(client_config()));
+        assert_eq!(socket.read().unwrap(), expected);
+    }
+
     #[test]
     fn ranks_count_repeated_samples() {
         let mut h = Histogram::default();
