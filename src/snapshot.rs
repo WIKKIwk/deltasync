@@ -262,8 +262,11 @@ impl Snapshot {
             out.pop();
         }
         out.push_str(r#"],"v":1}"#);
-        self.text = Arc::from(out.as_str());
+        // All source spans have been copied. Release our old image before
+        // allocating the new Arc so the allocator can reuse its storage.
+        self.text = Arc::default();
         self.offsets = offsets;
+        self.text = Arc::from(out.as_str());
         self.dirty.clear();
     }
 
