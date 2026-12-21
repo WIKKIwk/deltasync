@@ -20,7 +20,7 @@ The Rust and Dart snippets pin tested Git commits. Git must have read access to 
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "c2e4c79d859337f95df435a0370f3d8ef6162409" }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "6a88f94bcaf6e9028339114a7da72c3bd0ab6b76" }
 axum = "0.8"
 serde_json = "1"
 ```
@@ -52,7 +52,7 @@ Enable `postgres` to use an existing SQLx 0.8 pool. The default build skips SQLx
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "c2e4c79d859337f95df435a0370f3d8ef6162409", features = ["postgres"] }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "6a88f94bcaf6e9028339114a7da72c3bd0ab6b76", features = ["postgres"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
@@ -88,7 +88,9 @@ Select the ID in its original type. Text keys must be nonempty. Keys such as `"0
 Choose one way to signal changes before starting the feed.
 
 - **Any writer** — on PostgreSQL 14+, call `source.install_trigger(&pool, "public", "parcels").await?` once as a migration, or use `source.trigger_sql("public", "parcels")?` in your migration tool. The base table must have the same `id` as the query. Reinstall once per table and channel to upgrade older triggers. The keyed trigger uses `deltasync_key_v2()` for row changes and truncation. Normal startup runs no DDL.
-- **Application writes** — call `source.notify_id(&mut *tx, id).await?` for each affected ID before `tx.commit().await?`. Signal both IDs when a key changes. Both approaches notify only on commit.
+- **Application writes** — call `source.notify_id(&mut *tx, id).await?` for one affected ID or `source.notify_ids(&mut *tx, ids).await?` for a group before `tx.commit().await?`. Include both IDs when a key changes. Both approaches notify only on commit.
+
+`notify_ids` accepts an iterator of displayable IDs, including integers, text and UUIDs. It sends one SQL statement for a nonempty group and skips empty input. Each ID uses the existing notification format. For grouped histories pass the affected owner IDs. A trigger-only writer needs no extra call. See the [status snapshot and batch delivery measurements](docs/status-batch.md).
 
 Use a trusted, deterministic query where each result depends only on its own ID. Bind server-authorized filters such as `WHERE tenant_id = $1` with `.bind(tenant_id)?`. Notifications expose IDs to database listeners. The adapter rechecks the scoped SQL for every ID and converts IDs to strings on the wire. All subscribers to a feed receive the same rows.
 
