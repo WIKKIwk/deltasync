@@ -34,10 +34,40 @@ impl Snapshot {
         self.reordered |= change.get("order").is_some() || change.get("edit").is_some();
     }
 
+    // An equal-width edit leaves every offset intact. Never mutate a frame
+    // still held by a subscriber, a socket send or a caller of sync().
+    fn patch_exclusive(&mut self, view: &View, cursor: Cursor) -> bool {
+        let Some(text) = Arc::get_mut(&mut self.text) else {
+            return false;
+        };
+        let header = format!(
+            r#"{{"cursor":{},"rows":["#,
+            serde_json::to_string(&cursor).unwrap()
+        );
+        if header.len() != self.offsets[0] {
+            return false;
+        }
+        let mut edits = Vec::with_capacity(self.dirty.len());
+        for &slot in &self.dirty {
+            let range = self.offsets[slot]..self.offsets[slot + 1] - 1;
+            let row = serde_json::to_string(&view.rows[&view.ids[slot]]).unwrap();
+            if range.len() != row.len() {
+                return false;
+            }
+            edits.push((range, row));
+        }
+        overwrite(&mut text[..header.len()], &header);
+        for (range, row) in edits {
+            overwrite(&mut text[range], &row);
+        }
+        self.dirty.clear();
+        true
+    }
+
     pub(super) fn render(cache: &mut Option<Self>, view: &View, cursor: Cursor) -> Arc<str> {
-        if let Some(old) = cache.as_ref()
+        if let Some(old) = cache.as_mut()
             && !old.reordered
-            && old.dirty.is_empty()
+            && (old.dirty.is_empty() || old.patch_exclusive(view, cursor))
         {
             return old.text.clone();
         }
@@ -114,5 +144,54 @@ impl Snapshot {
         offsets.extend(self.offsets[first..end].iter().map(|&n| base + (n - start)));
         out.extend_from_slice(&self.text.as_bytes()[start..self.offsets[end] - 1]);
         out.push(b',');
+    }
+}
+
+// Both arguments are complete UTF-8 slices. No byte offsets are accepted here.
+fn overwrite(dst: &mut str, src: &str) {
+    assert_eq!(dst.len(), src.len());
+    // SAFETY: dst is exclusive. A single equal-length copy replaces its
+    // entire contents with valid UTF-8 before the mutable byte borrow ends.
+    unsafe { dst.as_bytes_mut().copy_from_slice(src.as_bytes()) };
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Feed;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn exclusive_equal_width_edits_reuse_the_image_but_held_frames_are_immutable() {
+        let rows = |s: &str| vec![json!({"id":"a","s":s}), json!({"id":"b","s":s})];
+        let feed = Feed::new(rows("💚")).unwrap();
+        let ptr = feed.sync(None).text.as_ptr();
+        feed.publish(rows("éé")).unwrap();
+        let held = feed.sync(None);
+        assert_eq!(ptr, held.text.as_ptr());
+        feed.publish(rows("abcd")).unwrap();
+        let next = feed.sync(None);
+        assert_ne!(held.text.as_ptr(), next.text.as_ptr());
+        for (frame, expected) in [(held, "éé"), (next, "abcd")] {
+            let decoded: Value = serde_json::from_str(&frame.text).unwrap();
+            assert_eq!(
+                decoded,
+                json!({"cursor":frame.cursor,"v":1,"rows":rows(expected)})
+            );
+        }
+    }
+
+    #[test]
+    fn width_changes_and_revision_rollover_preserve_all_slices() {
+        let feed = Feed::new(vec![]).unwrap();
+        for rev in 1..=12 {
+            let rows = vec![
+                json!({"id":"first","s":rev%2}),
+                json!({"id":"last","s":if rev==4 {"long"} else {"x"}}),
+            ];
+            let cursor = feed.publish(rows.clone()).unwrap();
+            let frame = feed.sync(None);
+            let decoded: Value = serde_json::from_str(&frame.text).unwrap();
+            assert_eq!(decoded, json!({"cursor":cursor,"v":1,"rows":rows}));
+        }
     }
 }
