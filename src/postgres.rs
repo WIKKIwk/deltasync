@@ -4,6 +4,7 @@ mod history;
 mod id;
 mod keyed;
 mod live;
+mod scalar;
 mod trigger;
 use crate::InvalidRow;
 pub use live::{PgFeed, Status};
@@ -204,13 +205,28 @@ impl PgSource {
         &self,
         db: impl Executor<'e, Database = Postgres>,
     ) -> Result<Vec<Value>, Error> {
+        self.load_as(db, false).await
+    }
+
+    async fn load_as<'e>(
+        &self,
+        db: impl Executor<'e, Database = Postgres>,
+        scalar: bool,
+    ) -> Result<Vec<Value>, Error> {
         let sql = match &self.order {
-            Some(order) => order.baseline(&self.select)?,
+            Some(order) => order.baseline(&self.select, scalar)?,
             None => format!("SELECT to_jsonb(ds.*) FROM (\n{}\n) AS ds", self.select),
         };
-        let mut rows = sqlx::query_scalar_with::<_, Value, _>(&sql, self.args.clone())
-            .fetch_all(db)
-            .await?;
+        let mut rows = if scalar {
+            sqlx::query_with(&sql, self.args.clone())
+                .try_map(scalar::decode)
+                .fetch_all(db)
+                .await?
+        } else {
+            sqlx::query_scalar_with::<_, Value, _>(&sql, self.args.clone())
+                .fetch_all(db)
+                .await?
+        };
         self.prepare_rows(&mut rows)?;
         Ok(rows)
     }

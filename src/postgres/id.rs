@@ -21,16 +21,21 @@ impl Kind {
         db: &mut PgListener,
         select: &str,
         params: &[PgTypeInfo],
-    ) -> Result<Self, Error> {
-        let sql = format!("SELECT ds.id FROM (\n{select}\n) ds LIMIT 0");
+    ) -> Result<(Self, bool), Error> {
+        let sql = format!("SELECT ds.id, ds.* FROM (\n{select}\n) ds LIMIT 0");
         let stmt = db.prepare_with(&sql, params).await?;
         let ty = stmt.column(0).type_info().name();
-        match ty {
-            "INT2" | "INT4" | "INT8" => Ok(Self::Integer),
-            "TEXT" | "VARCHAR" => Ok(Self::Text),
-            "UUID" => Ok(Self::Uuid),
-            other => Err(Error::IdType(other.to_owned())),
-        }
+        let kind = match ty {
+            "INT2" | "INT4" | "INT8" => Self::Integer,
+            "TEXT" | "VARCHAR" => Self::Text,
+            "UUID" => Self::Uuid,
+            other => return Err(Error::IdType(other.to_owned())),
+        };
+        // The leading id keeps PostgreSQL's missing/ambiguous id checks.
+        let scalar = stmt.columns()[1..]
+            .iter()
+            .all(|c| super::scalar::supported(c.type_info()));
+        Ok((kind, scalar))
     }
 
     pub(super) fn sql_type(self) -> &'static str {

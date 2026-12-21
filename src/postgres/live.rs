@@ -110,11 +110,15 @@ impl PgSource {
             let mut listener = PgListener::connect_with(pool).await?;
             listener.eager_reconnect(false);
             listener.listen(&self.channel).await?;
-            if let Some(order) = &mut self.order {
-                order.kind =
-                    Some(super::id::Kind::detect(&mut listener, &self.select, &self.params).await?);
-            }
-            let rows = self.load(&mut listener).await?;
+            let scalar = if let Some(order) = &mut self.order {
+                let (kind, scalar) =
+                    super::id::Kind::detect(&mut listener, &self.select, &self.params).await?;
+                order.kind = Some(kind);
+                scalar
+            } else {
+                false
+            };
+            let rows = self.load_as(&mut listener, scalar).await?;
             Ok((listener, rows))
         })
         .await

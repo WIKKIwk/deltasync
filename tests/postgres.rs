@@ -1267,3 +1267,62 @@ async fn bulk_hints_refresh_only_the_requested_keys_without_a_trigger() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn keyed_start_matches_jsonb_for_scalar_and_mixed_projections() {
+    let pool = database().await;
+    let channel = format!("baseline_{}", rand::random::<u64>());
+    let select = r#"SELECT id, priority, id::int2 AS small, id::int4 AS regular,
+                    (-9223372036854775808)::int8 AS low, 9223372036854775807::int8 AS high,
+                    id = 1 AS flag, NULL::boolean AS missing, NULL::int8 AS absent,
+                    $1::text AS "Mixed Case", '01'::varchar AS code, NULL::text AS nil,
+                    'A0000000-0000-0000-0000-000000000001'::uuid AS token,
+                    NULL::uuid AS empty_token
+                    FROM (VALUES (2::int8, 3), (1, 3), (-1, 1)) t(id, priority)"#;
+    let basic = PgSource::keyed(&channel, select, "priority", Some(2))
+        .unwrap()
+        .bind("o‘zbek 🎨\nquoted \"value\"")
+        .unwrap();
+    let projected = basic.clone().project(|r| {
+        json!({
+            "id": r["id"], "priority":r["priority"], "label":r["Mixed Case"], "flag":r["flag"]
+        })
+    });
+    let mixed = PgSource::keyed(
+        &channel,
+        "SELECT 'é'::text AS id, 1.50::numeric AS price, ARRAY[1,2] AS list,
+                jsonb_build_object('ok',true) AS nested, DATE '2026-01-02' AS day",
+        "id",
+        None,
+    )
+    .unwrap();
+    for source in [basic, projected, mixed] {
+        let expected = source.load(&pool).await.unwrap();
+        let live = source.start(&pool).await.unwrap();
+        let frame: Value = serde_json::from_str(&live.sync(None).text).unwrap();
+        assert_eq!(frame["rows"], json!(expected));
+    }
+    for sql in [
+        "SELECT NULL::int8 AS id, 0 AS priority",
+        "SELECT 1 AS id, NULL::int4 AS priority",
+        "SELECT ''::text AS id, 0 AS priority",
+    ] {
+        let source = PgSource::keyed(&channel, sql, "priority", None).unwrap();
+        assert!(matches!(
+            source.start(&pool).await,
+            Err(deltasync::postgres::Error::Key(_))
+        ));
+    }
+    let duplicate = PgSource::keyed(
+        &channel,
+        "SELECT 1 AS id FROM generate_series(1,2)",
+        "id",
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        duplicate.start(&pool).await,
+        Err(deltasync::postgres::Error::Row(_))
+    ));
+}

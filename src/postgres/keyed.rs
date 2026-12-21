@@ -54,7 +54,7 @@ impl PgSource {
 }
 
 impl Order {
-    pub(super) fn baseline(&self, select: &str) -> Result<String, Error> {
+    pub(super) fn baseline(&self, select: &str, scalar: bool) -> Result<String, Error> {
         let limit = self
             .limit
             .map(|n| format!(" LIMIT {n}"))
@@ -73,8 +73,9 @@ impl Order {
                 r#"CASE WHEN pg_typeof(ds.id) IN ('text'::regtype,'varchar'::regtype) THEN ds.id::text COLLATE "C" END, ds.id"#
             }
         };
+        let fields = if scalar { "ds.*" } else { "to_jsonb(ds.*)" };
         Ok(format!(
-            "SELECT to_jsonb(ds.*) FROM (\n{select}\n) AS ds ORDER BY {prefix}{key}{limit}"
+            "SELECT {fields} FROM (\n{select}\n) AS ds ORDER BY {prefix}{key}{limit}"
         ))
     }
 
