@@ -8,12 +8,14 @@ publish = false
 [features]
 default = ["axum"]
 axum = ["dep:axum", "dep:futures-util", "dep:hyper", "dep:hyper-util", "dep:tokio-tungstenite", "dep:bytes", "tokio/io-util"]
-postgres = ["dep:sqlx", "dep:thiserror", "tokio/rt"]
+postgres = ["dep:sqlx", "dep:url", "dep:thiserror", "tokio/rt"]
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink"], optional = true }
 indexmap = "2"
 sqlx = { version = "0.8.6", optional = true, default-features = false, features = ["runtime-tokio", "postgres", "json", "uuid", "tls-rustls-ring"] }
+# Keep SQLx's URL parser at or above the RUSTSEC-2026-0592 floor in consumer lockfiles.
+url = { version = "2.5.9", optional = true, default-features = false }
 thiserror = { version = "2", optional = true }
 axum = { version = "0.8.9", features = ["ws"], optional = true }
 bytes = { version = "1", optional = true }
