@@ -159,12 +159,42 @@ impl Snapshot {
         let Some(text) = Arc::get_mut(&mut self.text) else {
             return false;
         };
-        let header = format!(
-            r#"{{"cursor":{},"rows":["#,
-            serde_json::to_string(&cursor).unwrap()
-        );
-        if header.len() != self.offsets[0] {
+        // The epoch never changes within a feed. Update only the revision
+        // digits, and take the normal splice path if their width changes or
+        // the serialized cursor no longer has this suffix.
+        let Some(prefix) = text[..self.offsets[0]].strip_suffix(r#"},"rows":["#) else {
             return false;
+        };
+        let revision = cursor.rev.to_string();
+        let end = prefix.len();
+        let start = end.saturating_sub(revision.len());
+        if !prefix[..start].ends_with(r#""rev":"#) {
+            return false;
+        }
+
+        // A single small field update needs neither a vector of edits nor
+        // heap storage for the serialized row. Do not touch the live frame
+        // until the replacement is complete and exactly the expected size.
+        if self.dirty.len() == 1 {
+            let slot = *self.dirty.first().unwrap();
+            let range = self.offsets[slot]..self.offsets[slot + 1] - 1;
+            let mut buf = [0u8; 256];
+            if range.len() <= buf.len() {
+                let row = if self.slots.is_none() && self.layout.is_empty() {
+                    view.rows.get_index(slot).unwrap().1
+                } else {
+                    &view.rows[&view.ids[slot]]
+                };
+                let mut dest = &mut buf[..range.len()];
+                if serde_json::to_writer(&mut dest, row).is_err() || !dest.is_empty() {
+                    return false;
+                }
+                let encoded = std::str::from_utf8(&buf[..range.len()]).unwrap();
+                overwrite(&mut text[start..end], &revision);
+                overwrite(&mut text[range], encoded);
+                self.dirty.clear();
+                return true;
+            }
         }
         // Bound staging while checking widths. Large changes stream into a
         // replacement image without first holding every encoded row.
@@ -182,7 +212,7 @@ impl Snapshot {
             }
             edits.push((range, row));
         }
-        overwrite(&mut text[..header.len()], &header);
+        overwrite(&mut text[start..end], &revision);
         for (range, row) in edits {
             overwrite(&mut text[range], &row);
         }
@@ -348,6 +378,38 @@ mod tests {
                 decoded,
                 json!({"cursor":frame.cursor,"v":1,"rows":rows(expected)})
             );
+        }
+    }
+
+    #[test]
+    fn one_row_preserves_utf8_and_rebuilds_when_width_or_digit_count_changes() {
+        let rows = |value: &str| vec![json!({"id":"ü","state":value}), json!({"id":"tail","n":0})];
+        let feed = Feed::new(rows("blue")).unwrap();
+        let mut ptr = feed.sync(None).text.as_ptr();
+        for (i, value) in [
+            "💚",
+            "éé",
+            "tiny",
+            "x",
+            "a".repeat(280).as_str(),
+            "b".repeat(280).as_str(),
+            "new",
+            "old",
+            "yes",
+            "now",
+            "end",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let cursor = feed.publish(rows(value)).unwrap();
+            let frame = feed.sync(None);
+            if i < 3 || i == 5 || i == 10 {
+                assert_eq!(ptr, frame.text.as_ptr());
+            }
+            ptr = frame.text.as_ptr();
+            let decoded: Value = serde_json::from_str(&frame.text).unwrap();
+            assert_eq!(decoded, json!({"cursor":cursor,"v":1,"rows":rows(value)}));
         }
     }
 
