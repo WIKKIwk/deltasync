@@ -26,7 +26,7 @@ def profile(pid, output, label):
             sp.run(["malloc_history", str(pid), "-allBySize", "-fullStacks"], stdout=f, check=True, timeout=15)
 
 
-def run(directory, binary, profile_dir=None):
+def run(directory, binary, profile_dir=None, max_server_mib=None):
     data = directory / "data"
     log = directory / "postgres.log"
     server = driver = probe = None
@@ -75,6 +75,8 @@ def run(directory, binary, profile_dir=None):
             elif command == "rss":
                 reply = sp.check_output(["ps", "-o", "rss=", "-p", str(server.pid)],
                                         text=True).strip()
+                if max_server_mib is not None and int(reply) > max_server_mib * 1024:
+                    raise RuntimeError(f"server RSS {reply} KiB exceeds {max_server_mib} MiB")
             elif command == "kill":
                 stop(server)
                 server = None
@@ -104,7 +106,11 @@ def interrupted(*_):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile-dir", type=Path, help="new directory for macOS heap and stack reports")
-    profile_dir = parser.parse_args().profile_dir
+    parser.add_argument("--max-server-mib", type=int, help="fail on a sampled server RSS above this limit")
+    args = parser.parse_args()
+    if args.max_server_mib is not None and args.max_server_mib <= 0:
+        parser.error("--max-server-mib must be positive")
+    profile_dir = args.profile_dir
     if profile_dir:
         profile_dir = profile_dir.absolute()
         profile_dir.mkdir(mode=0o700)
@@ -124,4 +130,4 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupted)
     with tempfile.TemporaryDirectory(prefix="ds-chaos-", dir="/tmp") as temp:
         signal.alarm(120)
-        run(Path(temp), binary, profile_dir)
+        run(Path(temp), binary, profile_dir, args.max_server_mib)
