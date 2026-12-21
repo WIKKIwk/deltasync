@@ -1,5 +1,7 @@
 # DeltaSync 0.2 preview · Benchmark report
 
+[Interactive comparison](https://wikkiwk.github.io/deltasync/) · [Three loads and three rotated trials](scale.md)
+
 [Compare DeltaSync, ElectricSQL and Supabase Realtime](peers.md) on one Linux runner with 100,000 rows and 2,000 live connections.
 
 21 December 2026 · [Integration guide](../README.md) · [API compatibility](api-0.2.md)

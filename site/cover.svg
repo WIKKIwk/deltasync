@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="title alt">
+  <title id="title">DeltaSync · One change. 2,000 readers.</title>
+  <desc id="alt">Median of three p95 measurements for one status update on a shared feed of 100,000 rows, in milliseconds.</desc>
+  <defs>
+    <pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#8df2cb" opacity=".15"/></pattern>
+  </defs>
+  <rect width="1200" height="630" fill="#092826"/>
+  <rect width="1200" height="630" fill="url(#grid)"/>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#f3faf5">
+    <path transform="translate(58 43)" fill="#52e6ac" d="M20 2 39 36H1l11-20 5 9-2 4h12L16 9Z"/>
+    <text x="111" y="76" font-size="36" font-weight="bold" letter-spacing="-1">DeltaSync</text>
+    <text x="1138" y="73" text-anchor="end" font-size="18" letter-spacing="2" fill="#a9cfc7">POSTGRESQL  /  LIVE DELIVERY</text>
+    <text x="58" y="182" font-size="79" font-weight="bold" letter-spacing="-3">One change. <tspan fill="#52e6ac">2,000 readers.</tspan></text>
+    <text x="62" y="238" font-size="27" fill="#c1ded4">One status update   ·   100,000 rows   ·   SQL to client receipt, p95</text>
+    <text x="62" y="319" font-size="28" font-weight="bold">DeltaSync</text>
+    <rect x="350" y="296" width="561" height="26" rx="5" fill="#21403e"/>
+    <rect x="350" y="296" width="17.98" height="26" rx="5" fill="#52e6ac"/>
+    <text x="1138" y="319" text-anchor="end" font-size="33" font-weight="bold" fill="#52e6ac">17.78 ms</text>
+    <text x="62" y="402" font-size="28" font-weight="bold">ElectricSQL</text>
+    <rect x="350" y="379" width="561" height="26" rx="5" fill="#21403e"/>
+    <rect x="350" y="379" width="110.56" height="26" rx="5" fill="#acaaff"/>
+    <text x="1138" y="402" text-anchor="end" font-size="33" font-weight="bold" fill="#acaaff">109.30 ms</text>
+    <text x="62" y="485" font-size="28" font-weight="bold">Supabase Realtime</text>
+    <rect x="350" y="462" width="561" height="26" rx="5" fill="#21403e"/>
+    <rect x="350" y="462" width="561.00" height="26" rx="5" fill="#f5ba85"/>
+    <text x="1138" y="485" text-anchor="end" font-size="33" font-weight="bold" fill="#f5ba85">554.59 ms</text>
+    <path d="M62 537H1138" stroke="#3f605b"/>
+    <text x="62" y="584" font-size="22" fill="#c1ded4">Median of 3 trials   ·   Self-hosted   ·   Warm readers</text>
+    <text x="1138" y="584" font-size="22" text-anchor="end" fill="#52e6ac">Explore the measurements ↗</text>
+  </g>
+</svg>

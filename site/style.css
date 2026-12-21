@@ -1,0 +1,73 @@
+*{box-sizing:border-box}
+:root{--ink:#092826;--muted:#466561;--mint:#52e6ac;--line:#d5e3df}
+body{margin:0;background:#eff5f1;color:var(--ink);font:16px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.wrap{max-width:1080px;width:91%;margin:auto}
+a{color:inherit;text-underline-offset:4px;font-weight:620}
+a:hover{text-decoration-thickness:2px}
+header,.cta{background:var(--ink);color:white}
+header{background-image:radial-gradient(#ffffff12 .8px,transparent 1px);background-size:18px 18px;padding-bottom:96px}
+nav,.brand,.hero,dl div,.links,.legend,footer,.cta,.cta>div:last-child,.label{display:flex;align-items:center;justify-content:space-between;gap:16px}
+nav{padding:22px 0;border-bottom:1px solid #ffffff30}
+nav a,.primary{text-decoration:none}
+.brand{gap:10px;font-size:21px;letter-spacing:-.7px}
+small,.eyebrow,dt,legend,label,.legend,footer{font:600 12px/1.4 ui-monospace,monospace;letter-spacing:1px;text-transform:uppercase}
+small,header .eyebrow,em{color:var(--mint);font-style:normal}
+small{font-size:10px;border:1px solid #478c77;padding:3px 7px;border-radius:5px}
+.hero{padding:48px 0 30px;gap:8%}
+.hero>div{flex:1}
+h1,h2,p,dd{margin:0}
+h1{font-size:clamp(50px,6.4vw,84px);line-height:1.02;letter-spacing:-.066em;margin:18px 0}
+p{color:var(--muted);max-width:60ch}
+.hero p,.cta p,dt{color:#c3dcd4}
+dl{width:31%;margin:0}
+dl div{border-bottom:1px solid #ffffff30;padding:15px 0}
+dd{font-weight:650;font-size:clamp(22px,2.9vw,36px);letter-spacing:-.055em}
+.panel{background:white;box-shadow:0 10px 35px #093a3110;border:1px solid var(--line);border-radius:20px;margin-top:-74px;padding:clamp(18px,4vw,42px)}
+.controls,.story{display:grid;grid-template-columns:1.1fr 1fr 1fr;gap:22px}
+fieldset{border:0;min-width:0;margin:0;padding:0}
+legend,label{color:var(--muted);padding:0}
+.switch,select{display:flex;width:100%;background:#eff5f1;border:1px solid var(--line);border-radius:10px;padding:4px;margin-top:8px;height:48px}
+button,select{font:600 15px system-ui;cursor:pointer;color:var(--ink)}
+select{padding:0 10px}
+button{background:none;border:0;border-radius:7px;flex:1}
+button[aria-pressed=true],.primary{background:var(--ink);color:white}
+:focus-visible{outline:3px solid #2681cc;outline-offset:3px}
+.chart{margin:30px 0 18px}
+h2{font-size:clamp(23px,3vw,32px);line-height:1.2;letter-spacing:-.045em;margin:10px 0}
+.label{margin:22px 0 8px;font-weight:650}
+.label strong{font-size:20px}
+.track{height:18px;background:#eff4f2;position:relative;border-radius:3px}
+.track b{display:block;height:100%;background:var(--tone);border-radius:3px}
+.track i{position:absolute;top:50%;width:10px;height:10px;border-radius:50%;background:var(--ink);border:2px solid white;transform:translate(-50%,-50%)}
+.legend{color:var(--muted);margin-top:22px;font-size:10px;flex-wrap:wrap;gap:6px}
+details,.links{border-top:1px solid var(--line);padding-top:17px;margin-top:18px;font-size:14px}
+summary{cursor:pointer;font-weight:650}
+table{width:100%;border-collapse:collapse;margin-top:14px;text-align:right}
+td,th{padding:8px 3px;border-top:1px solid var(--line)}
+th:first-child{text-align:left}
+.links{flex-wrap:wrap}
+.story{grid-template-columns:1fr 1fr;gap:7%;margin:52px 2%}
+.story .eyebrow{color:#007652}
+.cta{border-radius:16px;padding:30px 36px}
+.cta>div:last-child{flex-direction:column;flex-shrink:0;font-size:14px}
+.primary{background:var(--mint);color:var(--ink);padding:13px 24px;border-radius:9px}
+footer.wrap{padding:30px 0;color:var(--muted);font-size:11px}
+@media(max-width:760px){
+ .hero,.cta{display:block}
+ .hero{padding:32px 0 16px}
+ dl{display:flex;width:100%;gap:12px;margin-top:18px}
+ dl div{flex:1;display:flex;flex-direction:column-reverse;justify-content:end;align-items:start;border:0;gap:2px}
+ dt{font-size:10px;letter-spacing:0}
+ .controls{grid-template-columns:1fr 1fr;gap:12px}
+ fieldset{grid-column:1/-1}
+ label{min-width:0;font-size:11px}
+ select{font-size:14px;padding:0 3px}
+ .story{grid-template-columns:1fr;gap:28px;margin:36px 2%}
+ .cta{padding:20px}
+ .cta>div:last-child{align-items:start;margin-top:18px}
+ small{display:none}
+ .label{gap:6px;font-size:14px}
+ .label strong{font-size:16px}
+ table{font-size:clamp(10px,2.7vw,13px)}
+ .links{gap:14px;font-size:13px}
+}

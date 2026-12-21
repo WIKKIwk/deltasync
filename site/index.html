@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeltaSync · The cost of one change</title>
+<meta name="description" content="Explore 837,000 checked deliveries from DeltaSync, ElectricSQL and Supabase Realtime. Compare latency, CPU, memory and data volume.">
+<meta property="og:title" content="One change. 2,000 readers.">
+<meta property="og:description" content="Reproducible PostgreSQL delivery benchmarks across three engines and three connection counts.">
+<meta property="og:image" content="https://wikkiwk.github.io/deltasync/preview.png">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#092826">
+<link rel="icon" href="mark.svg">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header>
+<nav class="wrap"><a class="brand" href="./"><img src="mark.svg" alt="" width="32" height="32">DeltaSync <small>0.2 PREVIEW</small></a>
+<a href="https://github.com/WIKKIwk/deltasync">GitHub ↗</a></nav>
+<div class="hero wrap">
+  <div><div class="eyebrow">PostgreSQL delivery benchmark</div>
+  <h1>One change.<br><em>2,000 readers.</em></h1>
+  <p>How long does a committed update take to reach a queue of connected readers? Compare three self-hosted engines on the same ordered dataset.</p></div>
+  <dl><div><dt>Rows per feed</dt><dd>100,000</dd></div><div><dt>Trials</dt><dd>27</dd></div><div><dt>Verified deliveries</dt><dd>837,000</dd></div></dl>
+</div></header>
+<main class="wrap">
+  <section class="panel" aria-label="Results explorer">
+    <div class="controls">
+      <fieldset><legend>Connections</legend><div class="switch">
+        <button data-n="100" aria-pressed="false">100</button><button data-n="1000" aria-pressed="false">1,000</button><button data-n="2000" aria-pressed="true">2,000</button>
+      </div></fieldset>
+      <label>Measure<select id="metric">
+      <optgroup label="Delivery">
+      <option value="p95">p95 latency</option><option value="p50">Median latency</option>
+      <option value="p99">p99 latency</option><option value="p100">Maximum latency</option>
+      <option value="last">Last reader p95</option><option value="bytes">JSON per reader</option></optgroup>
+      <optgroup label="Whole run">
+      <option value="mib">Total JSON</option><option value="server_cpu">Server CPU</option>
+      <option value="server_seconds">Server CPU time</option><option value="server_mem">Server memory</option>
+      <option value="database_cpu">PostgreSQL CPU</option><option value="database_mem">PostgreSQL memory</option>
+      <option value="driver_cpu">Client CPU</option><option value="driver_mem">Client memory</option>
+      <option value="write">SQL write p95</option><option value="sql">SQL calls</option><option value="join">Join duration</option></optgroup>
+      </select></label>
+      <label>Change<select id="change"><option value="status">One status</option><option value="move">Priority move</option>
+      <option value="batch">96 statuses</option><option value="mix">All changes</option></select></label>
+    </div>
+    <div class="chart" aria-live="polite">
+      <h2 id="heading">Loading measured results…</h2>
+      <p id="context"></p>
+      <div id="bars"></div>
+      <div class="legend"><span>Bar = median of 3 trials</span><span>Dots = individual trials</span></div>
+    </div>
+    <details><summary>Inspect the three trials</summary>
+      <table><thead><tr><th>Engine</th><th>Trial 1</th><th>Trial 2</th><th>Trial 3</th></tr></thead><tbody id="values"></tbody></table>
+    </details>
+    <div class="links"><a href="trials.csv" download>Download CSV ↓</a>
+      <a href="https://github.com/WIKKIwk/deltasync/blob/main/docs/scale.md">Read methodology ↗</a>
+      <a id="share" href="./">Link to this view ↗</a>
+    </div>
+  </section>
+  <section class="story">
+    <div><div class="eyebrow">01 / Protocol</div><h2>What crossed the wire?</h2>
+    <p>DeltaSync sends a field edit or an order edit to a cached list. A batch of 96 identical changes fits in one grouped message per reader. ElectricSQL SSE and Supabase Postgres Changes delivered 96 row events each in these tests.</p></div>
+    <div><div class="eyebrow">02 / Scope</div><h2>Where does timing stop?</h2>
+    <p>The clock runs from SQL submission to the last required data message for each reader. The generator, database and server share a Linux host. Readers start warm. The test excludes rendering, internet transit and initial downloads.</p></div>
+  </section>
+  <section class="cta"><div><h2>Bring your own workload.</h2><p>Test a different queue, reproduce a result or suggest a fairer comparison.</p></div>
+  <div><a class="primary" href="https://github.com/WIKKIwk/deltasync#try-the-parcel-queue">Try DeltaSync ↗</a>
+  <a href="https://github.com/WIKKIwk/deltasync/issues">Join the benchmark ↗</a></div></section>
+</main>
+<footer class="wrap"><span>DeltaSync · Rust + Dart / Flutter</span><a href="https://github.com/WIKKIwk/deltasync/actions/runs/50829500207">Source run ↗</a></footer>
+</body></html>

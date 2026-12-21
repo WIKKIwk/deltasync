@@ -1,0 +1,48 @@
+name: Publish verified benchmark explorer
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'docs/scale.json.gz'
+      - '.github/workflows/pages.yml'
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check measurements and generated assets
+        run: |
+          python3 -B -m unittest discover -s benchmarks/peers
+          python3 -B benchmarks/peers/scale.py docs/scale.json.gz site
+          python3 -B benchmarks/peers/cover.py
+          git diff --exit-code -- site
+      - name: Check mobile and desktop interactions and render the share card
+        run: |
+          npm install --prefix "$RUNNER_TEMP" --ignore-scripts --no-audit playwright-core@1.56.1
+          python3 -m http.server 8181 --bind 127.0.0.1 --directory site &
+          server=$!
+          trap 'kill "$server"' EXIT
+          CHROME="$(command -v google-chrome)" NODE_PATH="$RUNNER_TEMP/node_modules" node benchmarks/peers/check-site.cjs
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+  deploy:
+    needs: validate
+    if: github.repository == 'WIKKIwk/deltasync' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment

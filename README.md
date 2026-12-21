@@ -1,10 +1,18 @@
 # DeltaSync
 
-Keep an ordered JSON list in sync between an Axum application and Dart or Flutter. The server publishes the current list after a committed change. The client receives a snapshot, then changes to fields, membership and order. Reconnecting clients can reuse a cached list.
+**Keep an ordered list in sync across Rust, Dart and Flutter.** Load it once, stream changes to fields and order, and resume from a saved cursor after a disconnect.
 
-**Rust and Dart 0.2.0 preview, WebSocket protocol v1.** One server process, one authorized view per feed, optional named views on one socket. The database and the UI remain in the application. See the [extraction map](docs/extraction.md) for the scope of this first version.
+[Try the parcel queue](#try-the-parcel-queue) · [Explore the benchmarks](https://wikkiwk.github.io/deltasync/) · [Inspect raw data](docs/scale.md) · [Reproduce a result](https://github.com/WIKKIwk/deltasync/issues)
 
-See the [0.2 API compatibility guide](docs/api-0.2.md) for supported imports, mixed-version deployments and error handling.
+[![SQL to reader p95 for one status change on 100,000 rows with 2,000 warm subscribers](site/cover.svg)](https://wikkiwk.github.io/deltasync/)
+
+## Try the comparison
+
+In one example, a dispatcher changes the status of a job. In another, 96 jobs change together. [Switch between them](https://wikkiwk.github.io/deltasync/?n=2000&metric=p95&change=batch) to see what batching costs at 100, 1,000 and 2,000 connections.
+
+Our self-hosted benchmark checks every expected change across **837,000 deliveries**. Each engine ran the same 30 SQL transactions at each load in three rotated trials. The chart shows the median of three p95 results. The database, service and load generator shared a host. DeltaSync sent grouped edits for the batch while the two row streams delivered individual events.
+
+[Method and results](docs/scale.md) · [All trial values (CSV)](site/trials.csv) · [CI run](https://github.com/WIKKIwk/deltasync/actions/runs/50829500207) · [Earlier single-run comparison](docs/peers.md)
 
 ## What happens when one row changes?
 
@@ -14,19 +22,11 @@ In a separate **30-minute loopback test**, 2,000 WebSockets shared one 100,000-r
 
 [Read the benchmark report](docs/results.md) for the latest 60-second check, latency chart, trade-offs, raw data and reproduction steps.
 
-## How does live delivery compare?
+## Integration options
 
-One Linux host ran each engine with the same 100,000 rows, SQL writes and 2,000 persistent readers. All three completed 60,000 checked deliveries each. The table shows **p95 from SQL submission to receipt of all required rows**.
+**Rust and Dart 0.2.0 preview, WebSocket protocol v1.** One server process, one authorized view per feed, optional named views on one socket. See the [0.2 compatibility guide](docs/api-0.2.md) and the [extraction map](docs/extraction.md) for scope.
 
-| Engine | One status | Priority move | 96 statuses |
-|---|---:|---:|---:|
-| DeltaSync 0.2 preview | 19.111 ms | 17.640 ms | 32.505 ms |
-| ElectricSQL 1.8.1 (SSE) | 118.750 ms | 137.381 ms | 5,641.929 ms |
-| Supabase Realtime v2.177.1 (Postgres Changes) | 557.692 ms | 552.629 ms | 5,225.520 ms |
-
-In this short self-hosted run, DeltaSync grouped the 96 changes into one message per reader. Both peers sent individual row events. The load generator shared CPU with the services. ElectricSQL sent the smallest priority update. See [the comparison and raw measurements](docs/peers.md) for traffic, CPU, memory, SQL, configuration and limits.
-
-## Integrate with an existing stream
+### Integrate with an existing stream
 
 For typed snapshots with application-managed authorization, cursors and storage, use Rust `deltasync::patch` and Dart `package:deltasync/patch.dart`. Pair `map_patch` with `applyMapPatch` and `nested_patch` with `applyNestedPatch`. A missing patch leaves the baseline intact. For ordered lists, `sequence_map_patch` adds an optional `edit` map to the upserts and removals. Apply each edit with `applySequenceEdit` against the original list after checking protocol support and disjoint keys. Verify scope and revision before applying any changes. Publish once all fields validate, or request a fresh snapshot on failure. These helpers do not open a socket or create a second cache.
 
@@ -38,7 +38,7 @@ The [Flutter widget](examples/flutter/lib/main.dart) uses the same stream. Its [
 
 ## Add the Rust library
 
-The Rust and Dart snippets pin the same tested Git revision. Update both pins together when upgrading. Git must have read access to this private repository. For Cargo with Git credential helpers, set `CARGO_NET_GIT_FETCH_WITH_CLI=true`.
+The Rust and Dart snippets pin the same tested Git revision. Update both pins together when upgrading.
 
 ```toml
 [dependencies]

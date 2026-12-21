@@ -1,5 +1,7 @@
 # DeltaSync, ElectricSQL and Supabase Realtime
 
+[Interactive comparison](https://wikkiwk.github.io/deltasync/) · [Three loads and three rotated trials](scale.md)
+
 [Measured run](https://github.com/WIKKIwk/deltasync/actions/runs/50825661002) · [Harness revision](https://github.com/WIKKIwk/deltasync/tree/b8305c4/benchmarks/peers) · [Raw samples](peers.json.gz) · [Other benchmarks](results.md)
 
 **All three systems delivered 30 measured transactions to 2,000 persistent readers on a 100,000-row table.** Each passed 60,000 client checks and a final 100,000-row SQL comparison. DeltaSync had the lowest p95 in each workload. ElectricSQL sent the smallest priority update, and recorded the fewest SQL statement calls.
@@ -64,7 +66,7 @@ CPU is container CPU time divided by wall time, with 100% equal to one core. Ser
 
 ## Reproduce
 
-Run [Ordered feed comparison](../.github/workflows/peers.yml) with workflow dispatch. The [runner](../benchmarks/peers/run.sh) creates a fresh PostgreSQL container per case, uses only its loopback network, and tears it down before the next case. The database is named `deltasync_bench` for DeltaSync's test guard and `postgres` for the peers. The schema, 100,000 initial rows, priority index and SQL update sequence are identical. The [client](../benchmarks/peers/main.go), [protocol adapters](../benchmarks/peers/feeds.go) and [resource collector](../benchmarks/peers/collect.py) run outside the shipped libraries.
+To reproduce this earlier run, use the workflow at `b8305c4`. Run [Ordered feed comparison](../.github/workflows/peers.yml) with workflow dispatch. The [runner](../benchmarks/peers/run.sh) creates a fresh PostgreSQL container per case, uses only its loopback network, and tears it down before the next case. The database is named `deltasync_bench` for DeltaSync's test guard and `postgres` for the peers. The schema, 100,000 initial rows, priority index and SQL update sequence are identical. The [client](../benchmarks/peers/main.go), [protocol adapters](../benchmarks/peers/feeds.go) and [resource collector](../benchmarks/peers/collect.py) run outside the shipped libraries.
 
 Download the `delivery` artifact into an empty directory. From the repository root, run `python3 benchmarks/peers/report.py DIRECTORY` to check all three files and print the tables. To verify the published [compressed measurements](peers.json.gz) directly, run the following.
 

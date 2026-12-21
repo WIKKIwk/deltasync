@@ -1,5 +1,7 @@
 # Short PostgreSQL benchmark
 
+[Interactive comparison](https://wikkiwk.github.io/deltasync/) · [Three loads and three rotated trials](scale.md)
+
 [Compare DeltaSync, ElectricSQL and Supabase Realtime](peers.md) on one Linux runner with 100,000 rows and 2,000 live connections.
 
 See the [DeltaSync 0.2 results](results.md) for the 30-minute run, current 60-second check and ordered JSON comparison. The original short run below used a different workload.
