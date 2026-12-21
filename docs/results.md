@@ -1,5 +1,7 @@
 # DeltaSync 0.2 preview · Benchmark report
 
+[Compare DeltaSync, ElectricSQL and Supabase Realtime](peers.md) on one Linux runner with 100,000 rows and 2,000 live connections.
+
 21 December 2026 · [Integration guide](../README.md) · [API compatibility](api-0.2.md)
 
 **One PostgreSQL feed, 100,000 ordered rows, 2,000 connected readers.** In a 30-minute local run, the driver checked all 7.2 million expected deliveries. Half arrived within 7.593 ms of SQL submission and 95% within 16.272 ms. A separate 60-second check on the API preview verified another 240,000 deliveries.

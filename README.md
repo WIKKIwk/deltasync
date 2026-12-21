@@ -14,6 +14,18 @@ In a separate **30-minute loopback test**, 2,000 WebSockets shared one 100,000-r
 
 [Read the benchmark report](docs/results.md) for the latest 60-second check, latency chart, trade-offs, raw data and reproduction steps.
 
+## How does live delivery compare?
+
+One Linux host ran each engine with the same 100,000 rows, SQL writes and 2,000 persistent readers. All three completed 60,000 checked deliveries each. The table shows **p95 from SQL submission to receipt of all required rows**.
+
+| Engine | One status | Priority move | 96 statuses |
+|---|---:|---:|---:|
+| DeltaSync 0.2 preview | 19.111 ms | 17.640 ms | 32.505 ms |
+| ElectricSQL 1.8.1 (SSE) | 118.750 ms | 137.381 ms | 5,641.929 ms |
+| Supabase Realtime v2.177.1 (Postgres Changes) | 557.692 ms | 552.629 ms | 5,225.520 ms |
+
+In this short self-hosted run, DeltaSync grouped the 96 changes into one message per reader. Both peers sent individual row events. The load generator shared CPU with the services. ElectricSQL sent the smallest priority update. See [the comparison and raw measurements](docs/peers.md) for traffic, CPU, memory, SQL, configuration and limits.
+
 ## Integrate with an existing stream
 
 For typed snapshots with application-managed authorization, cursors and storage, use Rust `deltasync::patch` and Dart `package:deltasync/patch.dart`. Pair `map_patch` with `applyMapPatch` and `nested_patch` with `applyNestedPatch`. A missing patch leaves the baseline intact. For ordered lists, `sequence_map_patch` adds an optional `edit` map to the upserts and removals. Apply each edit with `applySequenceEdit` against the original list after checking protocol support and disjoint keys. Verify scope and revision before applying any changes. Publish once all fields validate, or request a fresh snapshot on failure. These helpers do not open a socket or create a second cache.
