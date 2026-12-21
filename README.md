@@ -20,7 +20,7 @@ The Rust and Dart snippets pin tested Git commits. Git must have read access to 
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "0a2bde6af99c39e6ca27b865a360cf1cafbc88d7" }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "70142957fc587643ee6d6e33d2d2c6b4b96df9bc" }
 axum = "0.8"
 serde_json = "1"
 ```
@@ -44,13 +44,15 @@ Use unique, nonempty string IDs. Each publish supplies the complete ordered view
 
 **Authorization belongs to the host.** Everyone admitted to a route sees the whole feed. For personalized data, authorize the request, select the corresponding feed on the server and call `feed.serve(socket)` after upgrade. The host must disconnect revoked subscriptions. Never use a client cursor as proof of access.
 
+Both `Feed::route()` and `PgFeed::route()` apply the smaller WebSocket read buffer and share encoded updates automatically. The incoming message limit stays at 4 KiB. Custom Axum handlers can apply the same buffer settings after authorization with `deltasync::websocket_upgrade(upgrade).on_upgrade(move |socket| feed.serve(socket))`. See the [2,000-client memory measurements](docs/websocket-memory.md).
+
 ## Connect PostgreSQL
 
 Enable `postgres` to use an existing SQLx 0.8 pool. The default build skips SQLx. The [complete example](examples/postgres.rs) serves the same Dart and Flutter clients.
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "0a2bde6af99c39e6ca27b865a360cf1cafbc88d7", features = ["postgres"] }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "70142957fc587643ee6d6e33d2d2c6b4b96df9bc", features = ["postgres"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
