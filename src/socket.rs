@@ -1,10 +1,11 @@
 use super::{Cursor, Feed};
 use axum::{
-    extract::ws::{Message, WebSocket, WebSocketUpgrade},
+    body::Bytes,
+    extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade},
     routing::{MethodRouter, get},
 };
 use serde::Deserialize;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::time::timeout;
 
 /// Apply the built-in route's inbound limits to a custom Axum upgrade.
@@ -24,7 +25,41 @@ struct Hello {
     cursor: Option<Cursor>,
 }
 
+// One entry per feed, cleared on publish or history eviction. Slow sockets
+// can hold the old bytes until send completes, never through the idle wait.
+pub(super) struct CachedFrame {
+    base: Option<Cursor>,
+    text: Utf8Bytes,
+}
+
+// Expose the exact same allocation used by the public snapshot API.
+struct SharedText(Arc<str>);
+
+impl AsRef<[u8]> for SharedText {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
 impl Feed {
+    fn socket_frame(&self, from: Option<Cursor>) -> (Cursor, Utf8Bytes) {
+        let mut state = self.state.lock().unwrap();
+        let base = state.replay_base(from);
+        if let Some(cached) = &state.socket_frame
+            && cached.base == base
+        {
+            return (state.cursor, cached.text.clone());
+        }
+        let frame = state.frame(base);
+        let bytes = Bytes::from_owner(SharedText(frame.text));
+        let text = Utf8Bytes::try_from(bytes).expect("shared str is UTF-8");
+        state.socket_frame = Some(CachedFrame {
+            base,
+            text: text.clone(),
+        });
+        (frame.cursor, text)
+    }
+
     /// Mount behind the host's authentication and authorization middleware.
     /// Every admitted socket can read this entire view.
     pub fn route<S: Clone + Send + Sync + 'static>(&self) -> MethodRouter<S> {
@@ -50,9 +85,9 @@ impl Feed {
         heartbeat.tick().await;
         let mut awaiting_pong = false;
         loop {
-            let frame = self.sync(cursor);
-            cursor = Some(frame.cursor);
-            if !send(&mut socket, Message::Text(frame.text.as_ref().into())).await {
+            let (next, text) = self.socket_frame(cursor);
+            cursor = Some(next);
+            if !send(&mut socket, Message::Text(text)).await {
                 return;
             }
             loop {
@@ -81,4 +116,53 @@ async fn send(socket: &mut WebSocket, msg: Message) -> bool {
         timeout(Duration::from_secs(15), socket.send(msg)).await,
         Ok(Ok(()))
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn rows(value: usize) -> Vec<Value> {
+        vec![json!({"id":"a","value":value})]
+    }
+
+    #[test]
+    fn shares_snapshot_and_replay_only_for_the_same_view_and_gap() {
+        let feed = Feed::new(rows(0)).unwrap();
+        let snapshot = feed.sync(None);
+        let (_, initial) = feed.socket_frame(None);
+        assert_eq!(initial.as_ptr(), snapshot.text.as_ptr());
+        let base = Some(snapshot.cursor);
+        let one = feed.publish(rows(1)).unwrap();
+        let (_, first) = feed.socket_frame(base);
+        let (_, second) = feed.socket_frame(base);
+        assert_eq!(first.as_ptr(), second.as_ptr());
+        assert_eq!(first.as_str(), feed.sync(base).text.as_ref());
+        feed.publish(rows(2)).unwrap();
+        let (_, both) = feed.socket_frame(base);
+        assert_ne!(both, first);
+        assert_eq!(both.as_str(), feed.sync(base).text.as_ref());
+        let foreign = Feed::new(rows(42)).unwrap().sync(None).cursor;
+        let future = Cursor { rev: 3, ..one };
+        for from in [Some(one), Some(foreign), Some(future), None, base] {
+            let (cursor, text) = feed.socket_frame(from);
+            let expected = feed.sync(from);
+            assert_eq!(cursor, expected.cursor);
+            assert_eq!(text.as_str(), expected.text.as_ref());
+        }
+        assert_eq!(initial.as_str(), snapshot.text.as_ref());
+    }
+
+    #[test]
+    fn cached_replay_cannot_outlive_retention() {
+        let feed = Feed::new(rows(0)).unwrap();
+        let base = Some(feed.sync(None).cursor);
+        feed.publish(rows(1)).unwrap();
+        let (_, delta) = feed.socket_frame(base);
+        feed.state.lock().unwrap().retention.age = Duration::ZERO;
+        let (_, fallback) = feed.socket_frame(base);
+        assert_ne!(delta, fallback);
+        assert_eq!(fallback.as_str(), feed.sync(None).text.as_ref());
+    }
 }

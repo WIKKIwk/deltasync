@@ -145,6 +145,8 @@ struct State {
     view: View,
     cursor: Cursor,
     snapshot: Option<snapshot::Snapshot>,
+    #[cfg(feature = "axum")]
+    socket_frame: Option<socket::CachedFrame>,
     history: VecDeque<Entry>,
     bytes: usize,
     retention: Retention,
@@ -157,6 +159,10 @@ impl State {
                 || self.bytes > self.retention.bytes
                 || e.at.elapsed() >= self.retention.age
         }) {
+            #[cfg(feature = "axum")]
+            {
+                self.socket_frame = None;
+            }
             self.bytes -= self.history.pop_front().unwrap().change.get().len();
         }
     }
@@ -188,6 +194,8 @@ impl Feed {
             cursor,
             view: View::build(rows)?,
             snapshot: None,
+            #[cfg(feature = "axum")]
+            socket_frame: None,
             history: VecDeque::new(),
             bytes: 0,
             retention,
@@ -212,6 +220,10 @@ impl Feed {
     }
 
     fn record(&self, state: &mut State, change: Value) -> Cursor {
+        #[cfg(feature = "axum")]
+        {
+            state.socket_frame = None;
+        }
         if let Some(snapshot) = &mut state.snapshot {
             snapshot.invalidate(&change);
         }
@@ -237,14 +249,27 @@ impl Feed {
 
     pub fn sync(&self, from: Option<Cursor>) -> Frame {
         let mut state = self.state.lock().unwrap();
-        state.trim();
-        let cursor = state.cursor;
-        if let Some(base) = from.filter(|c| {
+        let base = state.replay_base(from);
+        state.frame(base)
+    }
+}
+
+impl State {
+    // Normalize unavailable cursors to a snapshot before consulting any cache.
+    fn replay_base(&mut self, from: Option<Cursor>) -> Option<Cursor> {
+        self.trim();
+        let cursor = self.cursor;
+        from.filter(|c| {
             c.epoch == cursor.epoch
                 && c.rev <= cursor.rev
-                && cursor.rev - c.rev <= state.history.len() as u64
-        }) {
-            let changes: Vec<_> = state
+                && cursor.rev - c.rev <= self.history.len() as u64
+        })
+    }
+
+    fn frame(&mut self, base: Option<Cursor>) -> Frame {
+        let cursor = self.cursor;
+        if let Some(base) = base {
+            let changes: Vec<_> = self
                 .history
                 .iter()
                 .filter(|e| e.rev > base.rev)
@@ -269,7 +294,7 @@ impl Feed {
                 text: text.into(),
             };
         }
-        let State { snapshot, view, .. } = &mut *state;
+        let State { snapshot, view, .. } = self;
         let text = snapshot::Snapshot::render(snapshot, view, cursor);
         Frame { cursor, text }
     }
