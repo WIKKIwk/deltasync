@@ -30,6 +30,9 @@ jobs:
           cargo check --locked --no-default-features
           cargo check --locked --no-default-features --features postgres
           cargo check --locked --lib
+          cargo test --locked --test api_compat --no-default-features
+          cargo test --locked --test api_compat --no-default-features --features postgres
+          cargo test --locked --test api_compat
           cargo clippy --locked --all-features --all-targets -- -D warnings
           cargo test --locked --all-features --all-targets
       - name: Exercise database recovery and independent windows

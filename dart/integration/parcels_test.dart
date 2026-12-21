@@ -1,31 +1,17 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:deltasync/deltasync.dart';
 import 'package:deltasync/deltasync_io.dart';
 import 'package:test/test.dart';
+import 'server.dart';
 
 void main() {
   test('Axum to Dart: single route, isolated windows, restart and logout',
       () async {
     final dir = await Directory.systemTemp.createTemp('deltasync-parcels-');
     addTearDown(() => dir.delete(recursive: true));
-    final server = await Process.start(
-        Platform.environment['DELTASYNC_PARCELS_BIN'] ??
-            '../target/debug/examples/parcels',
-        ['0']);
-    addTearDown(() async {
-      server.kill();
-      await server.exitCode;
-    });
-    server.stderr.transform(utf8.decoder).listen(stderr.write);
-    final start = await server.stdout
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .first;
-    final endpoint = Uri.parse(start.substring('Demo: '.length));
-    expect(endpoint.host, '127.0.0.1');
+    final endpoint = await startParcels();
     final single = DeltaSync(endpoint);
     addTearDown(single.close);
     expect((await single.watch().first).rows, hasLength(20));
