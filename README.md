@@ -20,7 +20,7 @@ The Rust and Dart snippets pin tested Git commits. Git must have read access to 
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "b2a7b3fc83796c1d97fc28a958f81df9e95b13c6" }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "68dbaede572503b9c422f4cf2f6c6584150ccd76" }
 axum = "0.8"
 serde_json = "1"
 ```
@@ -86,7 +86,7 @@ Enable `postgres` to use an existing SQLx 0.8 pool. The default build skips SQLx
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "b2a7b3fc83796c1d97fc28a958f81df9e95b13c6", features = ["postgres"] }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "68dbaede572503b9c422f4cf2f6c6584150ccd76", features = ["postgres"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
@@ -118,6 +118,8 @@ The listener detects the native ID type from PostgreSQL even when the query retu
 | `text`, `varchar` | `"001"`, `"order-42"`, or a `String` | UTF-8 byte order using `COLLATE "C"` |
 
 Select the ID in its original type. Text keys must be nonempty. Keys such as `"01"` and `"1"` are distinct. UUIDs use PostgreSQL's canonical lowercase spelling on the wire. For a text window, use an index like `CREATE INDEX ON public.parcels (priority, id COLLATE "C")` for the ordered lookup.
+
+On startup and reconnect, keyed feeds automatically decode binary columns when all selected fields are boolean, smallint, integer, bigint, text, varchar or UUID. Other projections retain PostgreSQL JSONB conversion. See the [100,000-row startup measurements](docs/windows-load.md).
 
 Choose one way to signal changes before starting the feed.
 
