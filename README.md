@@ -323,6 +323,8 @@ Await `close(clearCache: true)` before switching accounts. It closes the stream,
 
 ## Verification
 
+See the [0.2 security review](docs/security-0.2.md) for tested isolation controls, dependency notices and deployment checks.
+
 From the repository root, run the following checks with stable Rust and Dart.
 The integration test starts the parcel example on an ephemeral loopback port
 and stops it on exit. It verifies the single feed, named views, disk recovery,
