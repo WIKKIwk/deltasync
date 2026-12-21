@@ -2,6 +2,7 @@
 mod history;
 mod memory;
 mod metrics;
+mod profile;
 mod snapshot;
 mod soak;
 mod windows;
@@ -71,7 +72,11 @@ async fn serve(mode: Option<history::Mode>, addr: &str) {
         start.elapsed().as_secs_f64() * 1000.,
         listener.local_addr().unwrap().port()
     );
-    axum::serve(listener, app).await.unwrap();
+    if addr != ADDR && std::env::var_os("BENCH_PROFILE").is_some() {
+        axum::serve(profile::Traced(listener), app).await.unwrap();
+    } else {
+        axum::serve(listener, app).await.unwrap();
+    }
 }
 
 #[derive(Clone, Copy)]

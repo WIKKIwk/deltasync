@@ -50,7 +50,27 @@ def interrupt(signum, frame):
     raise RuntimeError(f"interrupted by signal {signum}")
 
 
-def run(binary, directory, seconds):
+def trace(event, server, driver):
+    rev, first, last, pings = map(int, server.stdout.readline().split())
+    if rev != event["revision"]:
+        raise RuntimeError("server and driver traces disagree")
+    event["pings"] = pings
+    event["first_send_us"] = first - event["start_us"]
+    event["last_send_us"] = last - event["start_us"]
+    if os.uname().sysname == "Darwin":
+        procs = {server.pid: "server", driver.pid: "generator"}
+        lines = sp.check_output(["ps", "-p", f"{server.pid},{driver.pid}",
+                                 "-o", "pid=,rss=,pagein="], text=True)
+        for line in lines.splitlines():
+            pid, kib, pages = map(int, line.split())
+            event[procs[pid]] = {"rss_mib": kib / 1024, "pageins": pages}
+        for line in sp.check_output(["vm_stat"], text=True).splitlines():
+            key, _, count = line.partition(":")
+            if key in ("Swapins", "Swapouts", "Decompressions", "Compressions"):
+                event[key.lower()] = int(count.strip().rstrip("."))
+
+
+def run(binary, directory, seconds, profile):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("PG", "BENCH_", "DELTASYNC_", "DATABASE_URL"))}
     data = directory / "data"
@@ -85,6 +105,8 @@ shared_preload_libraries = 'pg_stat_statements'
         command(*psql, "-d", database, "-c", "CREATE EXTENSION pg_stat_statements")
         env["DELTASYNC_BENCH_URL"] = f"postgresql://soak@localhost:{port}/{database}?host={directory}"
         env["BENCH_SET_MANY"] = "1"
+        if profile:
+            env["BENCH_PROFILE"] = "1"
         server = sp.Popen([binary, "soak-serve"], stdout=sp.PIPE, env=env, text=True)
         ready = server.stdout.readline()
         if not ready.startswith("BENCH_READY "):
@@ -98,7 +120,9 @@ shared_preload_libraries = 'pg_stat_statements'
         for line in driver.stdout:
             event = json.loads(line.removeprefix("SOAK "))
             event["utc"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-            if event["event"] == "complete":
+            if event["event"] == "trace":
+                trace(event, server, driver)
+            elif event["event"] == "complete":
                 complete = True
             else:
                 previous, pg = pg_sample(parent, previous)
@@ -121,6 +145,7 @@ shared_preload_libraries = 'pg_stat_statements'
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", type=int, default=1800)
+    parser.add_argument("--profile", action="store_true", help="record one server/client trace per revision")
     args = parser.parse_args()
     if not 5 <= args.seconds <= 86400 or args.seconds % 5:
         parser.error("seconds must be a multiple of 5 between 5 and 86400")
@@ -133,4 +158,4 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGALRM, interrupt)
     with tempfile.TemporaryDirectory(prefix="ds-soak-", dir="/tmp") as tmp:
-        run(target / "release/examples/benchmark", Path(tmp), args.seconds)
+        run(target / "release/examples/benchmark", Path(tmp), args.seconds, args.profile)

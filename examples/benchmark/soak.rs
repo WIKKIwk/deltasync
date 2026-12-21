@@ -102,6 +102,7 @@ async fn check_final(db: &PgPool, url: &str, epoch: &Value, rev: usize) {
 }
 
 pub(super) async fn run(d: &mut Driver, seconds: usize, url: &str, cursor: &Value, startup: Value) {
+    let profile = std::env::var_os("BENCH_PROFILE").is_some();
     let mut seen = vec![0; CLIENTS];
     let mut all = Stats::default();
     let mut window = Stats::default();
@@ -122,10 +123,12 @@ pub(super) async fn run(d: &mut Driver, seconds: usize, url: &str, cursor: &Valu
         let (edit, step) = workload(rev);
         let deadline = start + Duration::from_millis((rev * 1000 / RATE) as u64);
         tokio::time::sleep_until(deadline.into()).await;
+        let wall_us = profile.then(profile::now_us);
         let sent = Instant::now();
         lag = lag.max(sent.saturating_duration_since(deadline));
         rows += apply(&d.db, edit, step).await;
         let write = sent.elapsed();
+        let mut earliest = Duration::MAX;
         let mut last = Duration::ZERO;
         let receipts = async {
             for _ in 0..CLIENTS {
@@ -135,6 +138,7 @@ pub(super) async fn run(d: &mut Driver, seconds: usize, url: &str, cursor: &Valu
                 assert_eq!(msg.frame["cursor"]["epoch"], *epoch);
                 edit.verify(&msg.frame, rev, step);
                 let elapsed = msg.at.duration_since(sent);
+                earliest = earliest.min(elapsed);
                 last = last.max(elapsed);
                 for stats in [&mut window, &mut all] {
                     stats.delivery.add(elapsed);
@@ -148,6 +152,15 @@ pub(super) async fn run(d: &mut Driver, seconds: usize, url: &str, cursor: &Valu
         for stats in [&mut window, &mut all] {
             stats.last.add(last);
             stats.write.add(write);
+        }
+        if let Some(wall) = wall_us {
+            println!(
+                "SOAK {}",
+                json!({"event":"trace","revision":rev,"start_us":wall,
+                "lag_us":sent.saturating_duration_since(deadline).as_micros(),
+                "write_us":write.as_micros(),"first_read_us":earliest.as_micros(),
+                "last_read_us":last.as_micros(),"checked_us":sent.elapsed().as_micros()})
+            );
         }
         if rev.is_multiple_of(RATE * INTERVAL) || rev == rounds {
             let sample = d.resources.sample();
