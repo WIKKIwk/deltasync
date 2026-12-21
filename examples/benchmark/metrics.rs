@@ -139,7 +139,7 @@ pub async fn reset(pool: &PgPool) {
         .execute(pool).await.unwrap();
 }
 
-pub async fn statements(pool: &PgPool, count: usize, width: usize) -> Value {
+pub async fn statements(pool: &PgPool, count: usize, width: usize, read_width: usize) -> Value {
     let data: Value = sqlx::query_scalar(
         r#"
     SELECT jsonb_object_agg(kind, to_jsonb(s) - 'kind') FROM (
@@ -159,7 +159,7 @@ pub async fn statements(pool: &PgPool, count: usize, width: usize) -> Value {
     assert_eq!(data["write"]["calls"], count, "{data}");
     assert_eq!(data["write"]["rows"], count * width, "{data}");
     assert_eq!(data["read"]["calls"], count, "{data}");
-    assert_eq!(data["read"]["rows"], count * width, "{data}");
+    assert_eq!(data["read"]["rows"], count * read_width, "{data}");
     data
 }
 

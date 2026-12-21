@@ -1,4 +1,5 @@
 //! Short, closed-loop benchmark. Run via the disposable benchmark workflow.
+mod history;
 mod metrics;
 use axum::Router;
 use deltasync::postgres::PgSource;
@@ -27,14 +28,22 @@ async fn pool() -> PgPool {
     pool
 }
 
-async fn serve() {
-    let pool = pool().await;
+async fn flat(pool: &PgPool) -> PgSource {
     // Fail on any existing table. Never clear an existing database.
     sqlx::raw_sql(&format!("CREATE TABLE public.bench_orders(id bigint PRIMARY KEY, priority integer NOT NULL, status integer NOT NULL);
         INSERT INTO public.bench_orders SELECT n,n,0 FROM generate_series(1,{ROWS}) n;
         CREATE INDEX ON public.bench_orders(priority,id); ANALYZE public.bench_orders;"))
-        .execute(&pool).await.unwrap();
-    let source = PgSource::keyed("bench_changes", SELECT, "priority", None).unwrap();
+        .execute(pool).await.unwrap();
+    PgSource::keyed("bench_changes", SELECT, "priority", None).unwrap()
+}
+
+async fn serve(grouped: bool) {
+    let pool = pool().await;
+    let source = if grouped {
+        history::setup(&pool).await
+    } else {
+        flat(&pool).await
+    };
     source
         .install_trigger(&pool, "public", "bench_orders")
         .await
@@ -53,13 +62,14 @@ async fn serve() {
 #[derive(Clone, Copy)]
 enum Edit {
     Status,
+    FullHistory,
     Move,
     Mixed,
 }
 impl Edit {
     fn params(self, step: usize) -> (i64, i32) {
         match self {
-            Self::Status => ((step * 7919 % ROWS + 1) as i64, step as i32),
+            Self::Status | Self::FullHistory => ((step * 7919 % ROWS + 1) as i64, step as i32),
             Self::Mixed => (1, -(step as i32)),
             Self::Move => ((ROWS + 1 - step) as i64, -(step as i32)),
         }
@@ -67,7 +77,7 @@ impl Edit {
 
     fn field(self) -> &'static str {
         match self {
-            Self::Status | Self::Mixed => "status",
+            Self::Status | Self::FullHistory | Self::Mixed => "status",
             Self::Move => "priority",
         }
     }
@@ -78,6 +88,12 @@ impl Edit {
         assert_eq!(frame["changes"].as_array().unwrap().len(), 1);
         let change = &frame["changes"][0];
         let (id, value) = self.params(step);
+        if matches!(self, Self::FullHistory) {
+            let group = history::owner(id as usize);
+            assert_eq!(change["set"].as_object().unwrap().len(), 1);
+            history::verify(&change["set"][group.to_string()]["history"], group, step);
+            return;
+        }
         if matches!(self, Self::Mixed) {
             assert_eq!(change["set"].as_object().unwrap().len(), WIDTH);
             for key in 1..=WIDTH {
@@ -117,6 +133,11 @@ impl Driver {
         );
         let mixed = matches!(edit, Edit::Mixed);
         let width = if mixed { WIDTH } else { 1 };
+        let read_width = if matches!(edit, Edit::FullHistory) {
+            history::OWNERS
+        } else {
+            width
+        };
         let source = PgSource::keyed("bench_changes", SELECT, "priority", None).unwrap();
         let mut monitor = sqlx::postgres::PgListener::connect_with(&self.db)
             .await
@@ -184,11 +205,11 @@ impl Driver {
         }
         json!({"updates":rounds,"width":width,"notifications":notifications,"deliveries":samples.len(),"json_bytes":bytes,
             "delivery_ms":latency(&mut samples),"last_client_ms":latency(&mut last),
-            "usage":usage,"sql":metrics::statements(&self.db,rounds,width).await})
+            "usage":usage,"sql":metrics::statements(&self.db,rounds,width,read_width).await})
     }
 }
 
-async fn run() {
+async fn run(grouped: bool) {
     let db = pool().await;
     let resources = Resources::new();
     let url = format!("ws://{ADDR}/orders");
@@ -202,9 +223,13 @@ async fn run() {
     let cursor = {
         let frame: Value = serde_json::from_str(&first).unwrap();
         let rows = frame["rows"].as_array().unwrap();
-        assert_eq!(rows.len(), ROWS);
+        assert_eq!(rows.len(), if grouped { history::OWNERS } else { ROWS });
         for (i, row) in rows.iter().enumerate() {
             assert_eq!(row["id"], (i + 1).to_string());
+            if grouped {
+                history::verify(&row["history"], i + 1, 0);
+                continue;
+            }
             assert_eq!(row["priority"], i + 1);
             assert_eq!(row["status"], 0);
         }
@@ -264,6 +289,15 @@ async fn run() {
         rx,
         revision: 0,
     };
+    if grouped {
+        let _ = driver.measure(Edit::FullHistory, 2, 0).await;
+        let history = driver.measure(Edit::FullHistory, 10, 2).await;
+        let result = json!({"history":history,"rows":ROWS,"clients":CLIENTS,"owners":history::OWNERS,
+            "cold_ms":cold_ms,"cold_json_bytes":size,"join":joined,"hello_bytes":hello.len()*CLIENTS,
+            "ack_bytes":ack_bytes});
+        println!("BENCH_RESULT {result}");
+        return;
+    }
     let _ = driver.measure(Edit::Status, 5, 0).await;
     let status = driver.measure(Edit::Status, 60, 5).await;
     let reorder = driver.measure(Edit::Move, 10, 0).await;
@@ -276,9 +310,14 @@ async fn run() {
 
 #[tokio::main(worker_threads = 2)]
 async fn main() {
+    let grouped = match std::env::var("BENCH_HISTORY").as_deref() {
+        Err(std::env::VarError::NotPresent) => false,
+        Ok("full") => true,
+        _ => panic!("invalid BENCH_HISTORY"),
+    };
     match std::env::args().nth(1).as_deref() {
-        Some("serve") => serve().await,
-        Some("clients") => timeout(Duration::from_secs(60), run())
+        Some("serve") => serve(grouped).await,
+        Some("clients") => timeout(Duration::from_secs(60), run(grouped))
             .await
             .expect("load test exceeded 60s"),
         _ => panic!("expected serve or clients"),
