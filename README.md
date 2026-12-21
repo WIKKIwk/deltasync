@@ -6,6 +6,14 @@ Keep an ordered JSON list in sync between an Axum application and Dart or Flutte
 
 See the [0.2 API compatibility guide](docs/api-0.2.md) for supported imports, mixed-version deployments and error handling.
 
+## What happens when one row changes?
+
+A dispatcher moves the last job to the front of a 100,000-row queue. DeltaSync sends the new priority and instructions to reuse the existing order. In our [ordered JSON comparison](docs/results.md#ordered-json-comparison), that took **265 bytes** per cached client. Sending the complete array took 4,277,787 bytes. An application that already knew both positions could express the move and priority change in 92 bytes with JSON Patch.
+
+In a separate **30-minute loopback test**, 2,000 WebSockets shared one 100,000-row PostgreSQL feed. We verified **7,200,000 deliveries** across 3,600 transactions. From SQL submission to client receipt, p50 was **7.593 ms** and p95 was **16.272 ms**. Clients resumed from a shared snapshot at two updates per second.
+
+[Read the benchmark report](docs/results.md) for the latest 60-second check, latency chart, trade-offs, raw data and reproduction steps.
+
 ## Integrate with an existing stream
 
 For typed snapshots with application-managed authorization, cursors and storage, use Rust `deltasync::patch` and Dart `package:deltasync/patch.dart`. Pair `map_patch` with `applyMapPatch` and `nested_patch` with `applyNestedPatch`. A missing patch leaves the baseline intact. For ordered lists, `sequence_map_patch` adds an optional `edit` map to the upserts and removals. Apply each edit with `applySequenceEdit` against the original list after checking protocol support and disjoint keys. Verify scope and revision before applying any changes. Publish once all fields validate, or request a fresh snapshot on failure. These helpers do not open a socket or create a second cache.

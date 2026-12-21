@@ -1,5 +1,7 @@
 # Short PostgreSQL benchmark
 
+See the [DeltaSync 0.2 results](results.md) for the 30-minute run, current 60-second check and ordered JSON comparison. The original short run below used a different workload.
+
 [Measured run](https://github.com/WIKKIwk/deltasync/actions/runs/50480231577) · [Raw measurements](benchmark.json) · [Harness](../examples/benchmark/main.rs)
 
 One shared feed contained **100,000 rows** with integer ID, priority and status. **2,000 simultaneous WebSockets** resumed from a verified snapshot. Each received all 70 measured changes. The harness checked every revision, row ID and new value, including the copy ranges for reordering.
