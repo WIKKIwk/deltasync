@@ -2,7 +2,7 @@
 
 Keep an ordered JSON list in sync between an Axum application and Dart or Flutter. The server publishes the current list after a committed change. The client receives a snapshot, then changes to fields, membership and order. Reconnecting clients can reuse a cached list.
 
-**Rust 0.2 engineering preview, Dart 0.1, WebSocket protocol v1.** One server process, one authorized view per feed, optional named views on one socket. The database and the UI remain in the application. See the [extraction map](docs/extraction.md) for the scope of this first version.
+**Rust and Dart 0.2.0 preview, WebSocket protocol v1.** One server process, one authorized view per feed, optional named views on one socket. The database and the UI remain in the application. See the [extraction map](docs/extraction.md) for the scope of this first version.
 
 ## Integrate with an existing stream
 
@@ -10,17 +10,17 @@ For typed snapshots with application-managed authorization, cursors and storage,
 
 ## Try the parcel queue
 
-With Rust and Dart installed, run `cargo run --locked --example parcels` at the repository root. In a second terminal, enter `dart/`, run `dart pub get`, then `dart run example/parcels.dart`. The server listens on loopback. The CLI prints five frames and exits. Run the CLI again to see the last saved queue before confirmation.
+With Rust and Dart installed, run `cargo run --locked --example parcels` at the repository root. In a second terminal, enter `dart/`, run `dart pub get`, then `dart run example/parcels.dart`. The server listens on loopback. Use `ws://127.0.0.1:8099/parcels` for one feed or `ws://127.0.0.1:8099/windows` for the named views `parcels` and `depots`. The CLI prints five frames and exits. Run the CLI again to see the last saved queue before confirmation.
 
 The [Flutter widget](examples/flutter/lib/main.dart) uses the same stream. Its [widget test](examples/flutter/test/queue_test.dart) needs no server or device. In `examples/flutter/`, run `flutter pub get` and `flutter test`. This example contains Dart sources only. To run on a device, use the widget in an existing Flutter app and set `PARCEL_URL` to a reachable endpoint.
 
 ## Add the Rust library
 
-The Rust and Dart snippets pin tested Git commits. Git must have read access to this private repository. For Cargo with Git credential helpers, set `CARGO_NET_GIT_FETCH_WITH_CLI=true`.
+The Rust and Dart snippets pin the same tested Git revision. Update both pins together when upgrading. Git must have read access to this private repository. For Cargo with Git credential helpers, set `CARGO_NET_GIT_FETCH_WITH_CLI=true`.
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "a8239856825c820bfb3b3978350564560bc28867" }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "418213ae18179eec4dacdcf431f133ab1e81bee6" }
 axum = "0.8"
 serde_json = "1"
 ```
@@ -31,11 +31,11 @@ use serde_json::json;
 
 fn main() -> Result<(), deltasync::InvalidRow> {
     let parcels = Feed::new(vec![json!({"id":"p1","status":"queued"})])?;
-    let app: axum::Router = axum::Router::new().route("/parcels", parcels.route());
+    let _app: axum::Router = axum::Router::new().route("/parcels", parcels.route());
 
     // Keep a clone in your application. Call this after a successful write.
     parcels.publish(vec![json!({"id":"p1","status":"loading"})])?;
-    // Serve app using your existing listener.
+    // Serve _app using your existing listener.
     Ok(())
 }
 ```
@@ -80,6 +80,11 @@ to keep separate journals per window. See [limits, wire format and the
 2,000-socket comparison](docs/windows.md) and the [single-window update
 measurements](docs/windows-wake.md). Two cached windows can automatically
 [resume in one request](docs/windows-resume.md) while retaining separate replies.
+If an older server rejects the protocol offer, the client retries with ordinary
+v1 opens. A denied name only closes that view. A WebSocket policy close
+(1008) ends the instance and clears all its opened views, including detached
+ones. Handle storage errors via `onError` and await `close(clearCache: true)`
+before reusing a scope.
 
 ## Connect PostgreSQL
 
@@ -87,7 +92,7 @@ Enable `postgres` to use an existing SQLx 0.8 pool. The default build skips SQLx
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "a8239856825c820bfb3b3978350564560bc28867", features = ["postgres"] }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "418213ae18179eec4dacdcf431f133ab1e81bee6", features = ["postgres"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
@@ -278,7 +283,7 @@ dependencies:
   deltasync:
     git:
       url: https://github.com/WIKKIwk/deltasync.git
-      ref: a8239856825c820bfb3b3978350564560bc28867
+      ref: 418213ae18179eec4dacdcf431f133ab1e81bee6
       path: dart
 ```
 
@@ -308,9 +313,29 @@ Await `close(clearCache: true)` before switching accounts. It closes the stream,
 
 ## Verification
 
-Run `cargo test --locked --all-targets` and `cargo clippy --locked --all-targets -- -D warnings`. In `dart/` run `dart analyze` and `dart test`. The WebSocket test uses an in-memory HTTP upgrade. The [wire fixture](dart/test/frames.jsonl) comes from [the Rust producer](examples/frames.rs). To regenerate after protocol changes, run `cargo run --quiet --example frames > dart/test/frames.jsonl` at the root, then rerun Dart tests. Epochs are randomized.
+From the repository root, run the following checks with stable Rust and Dart.
+The integration test starts the parcel example on an ephemeral loopback port
+and stops it on exit. It verifies the single feed, named views, disk recovery,
+a denied window, live updates and logout.
 
-Run `cargo test --locked --all-features --all-targets` for local adapter coverage. The fourteen ignored database tests run separately via the manual [PostgreSQL workflow](.github/workflows/postgres.yml) against a disposable PostgreSQL 18 service. One test disconnects its own listener to exercise recovery.
+```sh
+cargo test --locked --all-features --all-targets
+cargo clippy --locked --all-features --all-targets -- -D warnings
+cargo build --locked --example parcels
+cd dart
+dart pub get --enforce-lockfile
+dart analyze
+dart test
+dart test integration
+```
+
+The manual [compatibility workflow](.github/workflows/postgres.yml) also checks
+feature combinations and runs the ignored PostgreSQL and window tests against
+a disposable PostgreSQL 18 service. Use a dedicated test database. Some
+tests deliberately disconnect their own listeners.
+
+The [wire fixture](dart/test/frames.jsonl) comes from [the Rust producer](examples/frames.rs).
+To regenerate after protocol changes, run `cargo run --quiet --example frames > dart/test/frames.jsonl` at the root, then rerun Dart tests. Epochs are randomized.
 
 The [short benchmark](docs/benchmark.md) measures a 100,000-row feed with 2,000 simultaneous WebSocket clients resuming from a cached snapshot. The report includes CPU, memory, SQL, payload bytes and delivery percentiles.
 
