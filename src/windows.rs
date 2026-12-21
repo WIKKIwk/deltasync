@@ -64,46 +64,40 @@ struct Active<'a> {
     feed: &'a Feed,
     cursor: Option<Cursor>,
     set_many: bool,
-    updates: Pin<Box<dyn Stream<Item = Cursor> + Send>>,
+    updates: Updates,
 }
 
-// Each subscription owns one pinned stream. A change on another window,
-// an incoming command or a heartbeat leaves its pending waits registered.
-struct Signals {
+type Updates = Pin<Box<dyn Stream<Item = Cursor> + Send>>;
+
+fn updates(changes: watch::Receiver<Cursor>) -> impl Stream<Item = Cursor> + Send {
+    stream::unfold(changes, |mut changes| async move {
+        changes.changed().await.ok()?;
+        let cursor = *changes.borrow_and_update();
+        Some((cursor, changes))
+    })
+}
+
+#[cfg(feature = "postgres")]
+fn live_updates(
     changes: watch::Receiver<Cursor>,
-    #[cfg(feature = "postgres")]
-    status: Option<watch::Receiver<crate::postgres::Status>>,
-}
-
-impl Signals {
-    fn live(&self) -> bool {
-        #[cfg(feature = "postgres")]
-        if let Some(status) = &self.status {
-            return matches!(status.has_changed(), Ok(false))
-                && matches!(*status.borrow(), crate::postgres::Status::Live);
-        }
-        true
+    mut status: watch::Receiver<crate::postgres::Status>,
+) -> Option<Updates> {
+    use futures_util::StreamExt;
+    if !matches!(*status.borrow_and_update(), crate::postgres::Status::Live)
+        || !matches!(status.has_changed(), Ok(false))
+    {
+        return None;
     }
-
-    async fn next(mut self) -> Option<(Cursor, Self)> {
-        #[cfg(feature = "postgres")]
-        if let Some(status) = &mut self.status {
-            tokio::select! {
-                biased;
-                _ = status.changed() => return None,
-                ready = self.changes.changed() => ready.ok()?,
-            }
-        } else {
-            self.changes.changed().await.ok()?;
-        }
-        #[cfg(not(feature = "postgres"))]
-        self.changes.changed().await.ok()?;
-        if !self.live() {
-            return None;
-        }
-        let cursor = *self.changes.borrow_and_update();
-        Some((cursor, self))
-    }
+    // Keep one health wait registered for the subscription's lifetime.
+    // The guard stays at the admitted version, so even a full recovery
+    // between polls invalidates this subscription before yielding data.
+    let guard = status.clone();
+    let live = updates(changes)
+        .take_until(async move {
+            let _ = status.changed().await;
+        })
+        .take_while(move |_| std::future::ready(matches!(guard.has_changed(), Ok(false))));
+    Some(Box::pin(live))
 }
 
 impl<'a> Active<'a> {
@@ -113,28 +107,19 @@ impl<'a> Active<'a> {
             #[cfg(feature = "postgres")]
             WindowFeed::Postgres(pg) => &pg.feed,
         };
-        let signals = Signals {
-            changes: feed.subscribe(),
+        let changes = feed.subscribe();
+        let updates: Updates = match source {
+            WindowFeed::Memory(_) => Box::pin(updates(changes)),
             #[cfg(feature = "postgres")]
-            status: match source {
-                WindowFeed::Memory(_) => None,
-                WindowFeed::Postgres(pg) => {
-                    let mut status = pg.status();
-                    status.borrow_and_update();
-                    Some(status)
-                }
-            },
+            WindowFeed::Postgres(pg) => live_updates(changes, pg.status())?,
         };
-        if !signals.live() {
-            return None;
-        }
         Some(Self {
             id: cmd.id,
             name,
             feed,
             cursor: cmd.cursor,
             set_many: cmd.set_many,
-            updates: Box::pin(stream::unfold(signals, Signals::next)),
+            updates,
         })
     }
 }
@@ -203,9 +188,10 @@ impl Windows {
             } else {
                 tokio::select! {
                     (i,update)=ready(&mut active), if !active.is_empty()=>{
-                        let mut slot=active.remove(i);
+                        let slot=&mut active[i];
                         if update.is_none(){
                             if !reply(&mut socket,slot.id,"!unavailable").await{return}
+                            active.remove(i);
                             continue;
                         }
                         if update!=slot.cursor {
@@ -213,7 +199,7 @@ impl Windows {
                             if !send(&mut socket,Message::Text(frame)).await{return}
                             slot.cursor=Some(next);
                         }
-                        active.push(slot);
+                        active[i..].rotate_left(1);
                         continue;
                     }
                     inbound=socket.recv()=>match inbound {
@@ -277,4 +263,28 @@ impl Windows {
             }
         }
     }
+}
+
+#[cfg(all(test, feature = "postgres"))]
+#[tokio::test]
+async fn a_health_gap_invalidates_ready_data_even_after_recovery() {
+    use crate::postgres::Status;
+    use futures_util::StreamExt;
+    let feed = Feed::new(vec![]).unwrap();
+    let (health, status) = watch::channel(Status::Live);
+    let mut window = live_updates(feed.subscribe(), status.clone()).unwrap();
+    for n in 0..8 {
+        let next = feed
+            .publish(vec![serde_json::json!({"id":"a","n":n})])
+            .unwrap();
+        assert_eq!(window.next().await, Some(next));
+    }
+    health.send_replace(Status::Stopped);
+    assert!(live_updates(feed.subscribe(), status.clone()).is_none());
+    health.send_replace(Status::Live);
+    feed.publish(vec![]).unwrap();
+    assert_eq!(window.next().await, None);
+    let mut reopened = live_updates(feed.subscribe(), status).unwrap();
+    drop(health);
+    assert_eq!(reopened.next().await, None);
 }
