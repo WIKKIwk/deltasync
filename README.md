@@ -4,6 +4,8 @@ Keep an ordered JSON list in sync between an Axum application and Dart or Flutte
 
 **Rust and Dart 0.2.0 preview, WebSocket protocol v1.** One server process, one authorized view per feed, optional named views on one socket. The database and the UI remain in the application. See the [extraction map](docs/extraction.md) for the scope of this first version.
 
+See the [0.2 API compatibility guide](docs/api-0.2.md) for supported imports, mixed-version deployments and error handling.
+
 ## Integrate with an existing stream
 
 For typed snapshots with application-managed authorization, cursors and storage, use Rust `deltasync::patch` and Dart `package:deltasync/patch.dart`. Pair `map_patch` with `applyMapPatch` and `nested_patch` with `applyNestedPatch`. A missing patch leaves the baseline intact. For ordered lists, `sequence_map_patch` adds an optional `edit` map to the upserts and removals. Apply each edit with `applySequenceEdit` against the original list after checking protocol support and disjoint keys. Verify scope and revision before applying any changes. Publish once all fields validate, or request a fresh snapshot on failure. These helpers do not open a socket or create a second cache.
@@ -20,7 +22,7 @@ The Rust and Dart snippets pin the same tested Git revision. Update both pins to
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "4e61e8c995aecfb3903e42b77ee5c94ca0f2de5b" }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "caeab321462d67cf2cddcb3f844972a115f64cff" }
 axum = "0.8"
 serde_json = "1.0.157"
 ```
@@ -83,6 +85,11 @@ await left.cancel(); // The right view stays connected.
 await views.close(clearCache: true); // At logout.
 ```
 
+For dynamic names, `windows.try_register(name, feed)?` accepts a mutable
+registry and returns a typed error without replacing an existing entry.
+Dart callers can inspect `DeltaWindowError.code` or keep handling
+`StateError`. See [window errors](docs/api-0.2.md#error-handling).
+
 Use one instance per account and permission scope. Listeners of the same
 name share one subscription. The first listener opens the transport.
 The last cancellation closes it. Pass an optional scoped `ViewCache`
@@ -102,7 +109,7 @@ Enable `postgres` to use an existing SQLx 0.8 pool. The default build skips SQLx
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "4e61e8c995aecfb3903e42b77ee5c94ca0f2de5b", features = ["postgres"] }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "caeab321462d67cf2cddcb3f844972a115f64cff", features = ["postgres"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio"] }
 axum = "0.8"
 tokio = { version = "1.53.4", features = ["macros", "rt-multi-thread"] }
@@ -293,7 +300,7 @@ dependencies:
   deltasync:
     git:
       url: https://github.com/WIKKIwk/deltasync.git
-      ref: 4e61e8c995aecfb3903e42b77ee5c94ca0f2de5b
+      ref: caeab321462d67cf2cddcb3f844972a115f64cff
       path: dart
 ```
 
