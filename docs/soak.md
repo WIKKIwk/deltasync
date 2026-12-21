@@ -11,6 +11,9 @@ Apple M4 with 16 GiB RAM, macOS 27.4 and rustc 1.98.1. Setup, the initial
 feed load (75.68 ms), client joins (96.57 ms) and the final comparison
 are outside the timed workload.
 
+See the [follow-up profile](soak-tail.md) for the 357 ms outlier, the
+client read-buffer comparison and the new 30-minute measurements.
+
 ## Latency in milliseconds
 
 | Measurement | Samples | p50 | p95 | p99 | Max |
