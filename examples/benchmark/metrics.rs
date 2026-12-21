@@ -158,12 +158,8 @@ pub async fn statements(pool: &PgPool, count: usize, width: usize) -> Value {
     .unwrap();
     assert_eq!(data["write"]["calls"], count, "{data}");
     assert_eq!(data["write"]["rows"], count * width, "{data}");
-    if width == 1 {
-        assert_eq!(data["read"]["calls"], count, "{data}");
-        assert_eq!(data["read"]["rows"], count, "{data}");
-    } else {
-        assert!(data["read"]["rows"].as_u64().unwrap() >= (count * width) as u64);
-    }
+    assert_eq!(data["read"]["calls"], count, "{data}");
+    assert_eq!(data["read"]["rows"], count * width, "{data}");
     data
 }
 

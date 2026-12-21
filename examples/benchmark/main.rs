@@ -178,7 +178,7 @@ impl Driver {
         use sqlx::{Acquire, Connection};
         monitor.acquire().await.unwrap().ping().await.unwrap();
         let notifications = std::iter::from_fn(|| monitor.next_buffered()).count();
-        assert!((width * rounds..=2 * width * rounds).contains(&notifications));
+        assert_eq!(notifications, width * rounds);
         if mixed {
             tokio::time::sleep(Duration::from_millis(75)).await;
         }
