@@ -1,7 +1,24 @@
 part of 'client.dart';
 
-class _WindowDenied extends StateError {
-  _WindowDenied() : super('DeltaSync window denied');
+/// A window response can be handled without parsing the diagnostic text.
+enum DeltaWindowErrorCode { denied, busy, unavailable, unknown }
+
+/// A server refusal on a named stream. Existing StateError handlers still work.
+/// Denial ends the stream. Other codes go to [DeltaWindows.onError] and retry.
+final class DeltaWindowError extends StateError {
+  final DeltaWindowErrorCode code;
+
+  DeltaWindowError._denied()
+      : code = DeltaWindowErrorCode.denied,
+        super('DeltaSync window denied');
+
+  DeltaWindowError._temporary(String reply)
+      : code = switch (reply) {
+          '!busy' => DeltaWindowErrorCode.busy,
+          '!unavailable' => DeltaWindowErrorCode.unavailable,
+          _ => DeltaWindowErrorCode.unknown,
+        },
+        super('Window $reply');
 }
 
 const _resumeProtocol = 'deltasync.resume.v1';
@@ -134,9 +151,9 @@ class DeltaWindows {
         if (request == null) return; // A reply raced a local unsubscribe.
         final body = (data as String).substring(split + 1);
         if (body == '!denied') {
-          request.replies.addError(_WindowDenied());
+          request.replies.addError(DeltaWindowError._denied());
         } else if (body.startsWith('!')) {
-          request.replies.addError(StateError('Window $body'));
+          request.replies.addError(DeltaWindowError._temporary(body));
         } else {
           request.replies.add(body);
         }
@@ -193,7 +210,7 @@ class DeltaWindows {
       _pending.clear();
       unawaited(_disconnect());
       for (final view in _views.values) {
-        view._deny(_WindowDenied());
+        view._deny(DeltaWindowError._denied());
       }
       return;
     }

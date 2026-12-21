@@ -92,7 +92,8 @@ class DeltaSync {
     final generation = ++_generation;
     void fail(Object error, {bool reset = false}) {
       if (generation != _generation) return;
-      final denied = error is _WindowDenied ||
+      final denied = (error is DeltaWindowError &&
+              error.code == DeltaWindowErrorCode.denied) ||
           (_socket is WebSocketChannel &&
               (_socket as WebSocketChannel).closeCode == 1008);
       if (denied) {

@@ -118,7 +118,11 @@ void main() {
     addTearDown(w.close);
     final a = StreamIterator(w.watch('a'));
     final b = StreamIterator(w.watch('b'));
-    final denied = expectLater(a.moveNext(), throwsStateError);
+    final denied = expectLater(
+        a.moveNext(),
+        throwsA(isA<DeltaWindowError>()
+            .having((e) => e.code, 'code', DeltaWindowErrorCode.denied)
+            .having((e) => e.message, 'message', 'DeltaSync window denied')));
     final vb = next(b);
     final left = await peer.command(), right = await peer.command();
     peer.send(left['id'], '!denied');
@@ -135,6 +139,37 @@ void main() {
     expect((await next(b)).rows.first['value'], 42);
     expect(count, 2);
   });
+  for (final (reply, code) in [
+    ('!busy', DeltaWindowErrorCode.busy),
+    ('!unavailable', DeltaWindowErrorCode.unavailable),
+    ('!future', DeltaWindowErrorCode.unknown),
+  ]) {
+    test('$reply reports a typed StateError and still retries', () async {
+      final peers = [Peer(), Peer()];
+      var attempts = 0;
+      final error = Completer<Object>();
+      final windows = DeltaWindows(url,
+          connect: (_) => peers[attempts++].pipe.foreign,
+          retryDelay: (_) => Duration.zero,
+          onError: (name, value) {
+            expect(name, 'orders');
+            error.complete(value);
+          });
+      addTearDown(windows.close);
+      final view = windows.watch('orders').first;
+      final request = await peers.first.command();
+      peers.first.send(request['id'], reply);
+      final failure = await error.future;
+      expect(failure, isA<StateError>());
+      expect((failure as DeltaWindowError).code, code);
+      expect(failure.message, 'Window $reply');
+      final retry = await peers.last.command();
+      peers.last.send(retry['id'], snapshot(1));
+      expect((await view).live, isTrue);
+      expect(attempts, 2);
+    }, timeout: const Timeout(Duration(seconds: 8)));
+  }
+
   test('denial clears only the restored window in the selected grant scope',
       () async {
     final store = Store();
