@@ -4,14 +4,16 @@ class _WindowDenied extends StateError {
   _WindowDenied() : super('DeltaSync window denied');
 }
 
-typedef _Request = ({String open, StreamSink<dynamic> replies});
+const _resumeProtocol = 'deltasync.resume.v1';
+
+typedef _Request = ({String open, bool warm, StreamSink<dynamic> replies});
 
 /// Named views sharing a single physical connection for one authorized scope.
 /// Reuse this instance and await close(clearCache: true) at logout.
 class DeltaWindows {
   final Uri endpoint;
   final ViewCache? cache;
-  final StreamChannel<dynamic> Function(Uri) _connect;
+  final StreamChannel<dynamic> Function(Uri)? _connect;
   final Duration Function(int)? _retry;
   final void Function(String, Object)? onError;
   final _views = <String, DeltaSync>{};
@@ -19,6 +21,7 @@ class DeltaWindows {
   StreamChannel<dynamic>? _socket;
   StreamSubscription<dynamic>? _incoming;
   bool _ready = false;
+  bool _offerResume = true;
   bool _closed = false;
   int _next = 0;
 
@@ -27,7 +30,7 @@ class DeltaWindows {
       this.onError,
       StreamChannel<dynamic> Function(Uri)? connect,
       Duration Function(int)? retryDelay})
-      : _connect = connect ?? WebSocketChannel.connect,
+      : _connect = connect,
         _retry = retryDelay {
     if (!{'ws', 'wss'}.contains(endpoint.scheme) ||
         endpoint.host.isEmpty ||
@@ -68,13 +71,10 @@ class DeltaWindows {
     pipe.local.stream.listen((hello) {
       if (_closed) return;
       final id = tag = ++_next;
+      final fields = jsonDecode(hello as String) as Map<String, dynamic>;
       final request = (
-        open: jsonEncode({
-          ...jsonDecode(hello as String) as Map<String, dynamic>,
-          'op': 'open',
-          'window': name,
-          'id': id
-        }),
+        warm: fields['cursor'] != null,
+        open: jsonEncode({...fields, 'op': 'open', 'window': name, 'id': id}),
         replies: pipe.local.sink
       );
       _pending[id] = request;
@@ -104,10 +104,20 @@ class DeltaWindows {
   }
 
   void _start() {
+    final offer = _connect == null &&
+        _offerResume &&
+        _pending.values.first.warm &&
+        _views.length > 1;
     try {
-      final socket = _socket = _connect(endpoint);
+      final socket = _socket = _connect?.call(endpoint) ??
+          WebSocketChannel.connect(endpoint,
+              protocols: offer ? const [_resumeProtocol] : null);
       void lost(Object error) {
-        if (identical(_socket, socket)) _lost(error);
+        if (!identical(_socket, socket)) return;
+        // Browsers can reject upgrades when older servers select no
+        // protocol. Let the normal retry proceed without an offer.
+        if (offer && !_ready) _offerResume = false;
+        _lost(error);
       }
 
       _incoming = socket.stream.listen((data) {
@@ -134,9 +144,32 @@ class DeltaWindows {
       void sendOpens() {
         if (!identical(socket, _socket)) return;
         _ready = true;
-        for (final request in _pending.values.toList()) {
+        final opens = _pending.values.toList();
+        var i = 0;
+        if (socket is WebSocketChannel &&
+            socket.protocol == _resumeProtocol &&
+            opens.length >= 2 &&
+            opens[0].warm &&
+            opens[1].warm) {
+          final pair = jsonEncode(opens.take(2).map((request) {
+            final msg = jsonDecode(request.open) as Map;
+            final cursor = msg['cursor'] as Map;
+            return [
+              msg['id'],
+              msg['window'],
+              cursor['epoch'],
+              cursor['rev'],
+              msg['set_many'] == true
+            ];
+          }).toList());
+          if (utf8.encode(pair).length <= 4096) {
+            _send(pair);
+            i = 2;
+          }
+        }
+        for (; i < opens.length; i++) {
           if (!identical(socket, _socket)) return;
-          _send(request.open);
+          _send(opens[i].open);
         }
       }
 
@@ -146,6 +179,7 @@ class DeltaWindows {
         sendOpens();
       }
     } catch (error) {
+      if (offer) _offerResume = false;
       _lost(error);
     }
   }
