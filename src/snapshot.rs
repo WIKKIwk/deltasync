@@ -14,7 +14,9 @@ pub(super) struct Snapshot {
     // byte past the last row's closing array bracket. Separators are not
     // part of the reused JSON, so a last row can safely move to the front.
     offsets: Vec<usize>,
-    slots: HashMap<String, usize>,
+    // None borrows the view's dense positions under the feed lock. Freeze
+    // them before a removal or a replacement can renumber the stored rows.
+    slots: Option<HashMap<String, usize>>,
     dirty: BTreeSet<usize>,
     // Map rendered positions back to the original ID index. An empty
     // layout is identity. Pending ranges refer to the last rendered text.
@@ -96,8 +98,33 @@ fn compose(layout: &[Range<usize>], ranges: &[Range<usize>]) -> Option<Vec<Range
 }
 
 impl Snapshot {
-    fn position(&self, id: &str) -> Option<usize> {
-        let &slot = self.slots.get(id)?;
+    pub(super) fn freeze_slots(&mut self, view: &View) {
+        self.slots.get_or_insert_with(|| {
+            view.rows
+                .keys()
+                .enumerate()
+                .map(|(i, id)| (id.clone(), i))
+                .collect()
+        });
+    }
+
+    pub(super) fn before_replace(&mut self, view: &View, change: &Value) {
+        // A full replacement stores rows in logical order. Earlier keyed
+        // moves can leave the old storage permuted even on a field-only reload.
+        if !self.layout.is_empty()
+            || !matches!(self.pending, Order::Same)
+            || change.get("edit").is_some()
+            || change.get("order").is_some()
+        {
+            self.freeze_slots(view);
+        }
+    }
+
+    fn position(&self, view: &View, id: &str) -> Option<usize> {
+        let slot = match &self.slots {
+            Some(slots) => *slots.get(id)?,
+            None => view.rows.get_index_of(id)?,
+        };
         if self.layout.is_empty() {
             return Some(slot);
         }
@@ -111,13 +138,13 @@ impl Snapshot {
         None
     }
 
-    pub(super) fn invalidate(&mut self, change: &Value) {
+    pub(super) fn invalidate(&mut self, view: &View, change: &Value) {
         // Track against the last rendered image, even through many changes
         // and replay evictions. Removing and readding an ID must not reuse it.
         for field in ["set", "unset", "add"] {
             if let Some(rows) = change[field].as_object() {
                 for id in rows.keys() {
-                    if let Some(slot) = self.position(id) {
+                    if let Some(slot) = self.position(view, id) {
                         self.dirty.insert(slot);
                     }
                 }
@@ -195,11 +222,13 @@ impl Snapshot {
         out.extend_from_slice(br#","rows":["#);
         let mut offsets = Vec::with_capacity(view.ids.len() + 1);
         let previous = cache.take();
-        let mut slots = HashMap::with_capacity(view.ids.len());
+        let mut aligned = true;
         for (i, id) in view.ids.iter().enumerate() {
+            let (stored_id, stored_row) = view.rows.get_index(i).unwrap();
+            aligned &= stored_id == id;
             offsets.push(out.len());
             let encoded = previous.as_ref().and_then(|old| {
-                let slot = old.position(id)?;
+                let slot = old.position(view, id)?;
                 (!old.dirty.contains(&slot))
                     .then(|| &old.text.as_bytes()[old.offsets[slot]..old.offsets[slot + 1] - 1])
             });
@@ -209,16 +238,23 @@ impl Snapshot {
                 // Baselines arrive in wire order. Walk their dense storage
                 // directly, but a keyed move or delete can change the
                 // logical order before the first snapshot is requested.
-                let row = match view.rows.get_index(i) {
-                    Some((key, row)) if key == id => row,
-                    _ => &view.rows[id],
+                let row = if stored_id == id {
+                    stored_row
+                } else {
+                    &view.rows[id]
                 };
                 serde_json::to_writer(&mut out, row).unwrap();
             }
             out.push(b',');
-            slots.insert(id.clone(), i);
         }
         drop(previous);
+        let slots = (!aligned).then(|| {
+            view.ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| (id.clone(), i))
+                .collect()
+        });
         offsets.push(out.len());
         if !view.ids.is_empty() {
             out.pop();
@@ -351,7 +387,7 @@ mod tests {
                 let state = feed.state.lock().unwrap();
                 let image = state.snapshot.as_ref().unwrap();
                 assert_eq!(image.layout.len(), 2);
-                assert_eq!(image.position("item-0"), Some(step));
+                assert_eq!(image.position(&state.view, "item-0"), Some(step));
             }
         }
         assert_eq!(

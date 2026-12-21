@@ -216,7 +216,11 @@ impl Feed {
             return Ok(state.cursor);
         }
         let change = state.view.change(&next);
-        state.view = next;
+        let State { view, snapshot, .. } = &mut *state;
+        if let Some(snapshot) = snapshot {
+            snapshot.before_replace(view, &change);
+        }
+        *view = next;
         Ok(self.record(&mut state, change))
     }
 
@@ -226,7 +230,7 @@ impl Feed {
             state.socket_frame = None;
         }
         if let Some(snapshot) = &mut state.snapshot {
-            snapshot.invalidate(&change);
+            snapshot.invalidate(&state.view, &change);
         }
         let change = to_raw_value(&change).unwrap();
         state.cursor.rev += 1;

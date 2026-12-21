@@ -293,7 +293,7 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
         mut patch: View,
     ) -> Result<(), Error> {
         let mut state = feed.state.lock().unwrap();
-        let view = &mut state.view;
+        let crate::State { view, snapshot, .. } = &mut *state;
         let mut change = json!({});
         let mut removed: BTreeSet<_> = ids
             .iter()
@@ -327,6 +327,11 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
                 }
             }
             view.order_change(&mut change, &order);
+            if let Some(snapshot) = snapshot
+                && (!removed.is_empty() || order.len() != view.ids.len())
+            {
+                snapshot.freeze_slots(view);
+            }
             view.ids = order;
         }
         if !removed.is_empty() {
@@ -522,6 +527,49 @@ mod tests {
             assert_eq!(snapshot["rows"][index]["id"], "33");
             assert_eq!(snapshot["rows"][index]["priority"], rank);
             cursor = delta.cursor;
+        }
+    }
+
+    #[test]
+    fn index_survives_keyed_moves_then_reload_or_swap_removal() {
+        let mut order = order();
+        order.limit = None;
+        for reload in [true, false] {
+            let mut rows: Vec<_> = (1..=200)
+                .map(|id| json!({"id":id.to_string(),"priority":id}))
+                .collect();
+            let feed = Feed::new(rows.clone()).unwrap();
+            let initial = feed.sync(None);
+            order
+                .apply(&feed, &BTreeSet::from(["200".into()]), vec![row(200, 0)])
+                .unwrap();
+            rows.rotate_right(1);
+            rows[0]["priority"] = json!(0);
+            let read =
+                || serde_json::from_str::<Value>(&feed.sync(None).text).unwrap()["rows"].clone();
+            assert_eq!(read(), json!(rows));
+            if reload {
+                rows[3]["status"] = json!("ready");
+                feed.publish(rows.clone()).unwrap();
+            } else {
+                order
+                    .apply(
+                        &feed,
+                        &BTreeSet::from(["3".into(), "201".into()]),
+                        vec![row(201, 201)],
+                    )
+                    .unwrap();
+                rows.remove(3);
+                rows.push(json!({"id":"201","priority":201}));
+            }
+            assert_eq!(read(), json!(rows));
+            rows[4]["status"] = json!("next");
+            feed.publish(rows.clone()).unwrap();
+            assert_eq!(read(), json!(rows));
+            assert_eq!(
+                serde_json::from_str::<Value>(&initial.text).unwrap()["rows"][0]["id"],
+                "1"
+            );
         }
     }
 
