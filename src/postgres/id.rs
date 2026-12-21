@@ -50,7 +50,7 @@ impl Kind {
         }
     }
 
-    fn normalize(self, value: &Value) -> Option<String> {
+    pub(super) fn normalize(self, value: &Value) -> Option<String> {
         match self {
             Self::Integer => value
                 .as_i64()

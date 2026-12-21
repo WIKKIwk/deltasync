@@ -1,5 +1,6 @@
 //! Opt-in PostgreSQL source. Pass a trusted, ordered SELECT and bind values
 //! separately. Each row must expose an id (string or integer).
+mod history;
 mod id;
 mod keyed;
 mod live;
@@ -40,6 +41,7 @@ pub struct PgSource {
     channel: String,
     select: String,
     order: Option<keyed::Order>,
+    history_owner: Option<String>,
     args: PgArguments,
     params: Vec<sqlx::postgres::PgTypeInfo>,
 }
@@ -64,6 +66,7 @@ impl PgSource {
             channel: channel.into(),
             select: select.into(),
             order: None,
+            history_owner: None,
             args: PgArguments::default(),
             params: Vec::new(),
         })
@@ -136,6 +139,7 @@ impl PgSource {
             .await?;
         if let Some(order) = &self.order {
             order.validate(&rows)?;
+            self.validate_history(&rows)?;
         }
         normalize_ids(&mut rows);
         Ok(rows)

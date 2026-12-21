@@ -64,6 +64,7 @@ impl Drop for ListenerTask {
 #[derive(Clone)]
 pub struct PgFeed {
     feed: Feed,
+    history_kind: Option<super::id::Kind>,
     status: watch::Receiver<Status>,
     _task: Arc<ListenerTask>,
 }
@@ -83,6 +84,10 @@ impl PgSource {
         let (listener, rows) = source.open(pool).await?;
         let feed = Feed::with_retention(rows, retention)?;
         let (tx, status) = watch::channel(Status::Live);
+        let history_kind = source
+            .history_owner
+            .as_ref()
+            .and_then(|_| source.order.as_ref()?.kind);
         let writer = feed.clone();
         let pool = pool.clone();
         let task = tokio::spawn(async move {
@@ -94,6 +99,7 @@ impl PgSource {
         });
         Ok(PgFeed {
             feed,
+            history_kind,
             status,
             _task: Arc::new(ListenerTask(task)),
         })
@@ -221,6 +227,23 @@ impl PgFeed {
     pub fn sync(&self, from: Option<Cursor>) -> Frame {
         self.feed.sync(from)
     }
+    /// Copy only one owner's last valid events and the corresponding feed
+    /// cursor under the same lock. Absent owners and non-history feeds return
+    /// None. Check status separately when freshness matters.
+    pub fn history_for(
+        &self,
+        owner: impl std::fmt::Display,
+    ) -> Option<(Cursor, Vec<serde_json::Value>)> {
+        let id = self
+            .history_kind?
+            .normalize(&serde_json::Value::String(owner.to_string()))?;
+        let state = self.feed.state.lock().unwrap();
+        Some((
+            state.cursor,
+            state.view.rows.get(&id)?["history"].as_array()?.clone(),
+        ))
+    }
+
     pub fn subscribe(&self) -> watch::Receiver<Cursor> {
         self.feed.subscribe()
     }

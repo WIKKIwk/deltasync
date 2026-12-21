@@ -868,3 +868,224 @@ async fn transaction_groups_trigger_and_writer_beyond_the_old_batch_boundary() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn history_refreshes_only_changed_owners_and_publishes_moves_atomically() {
+    let pool = database().await;
+    let name = format!("events_{}", rand::random::<u64>());
+    sqlx::raw_sql(&format!(
+        "CREATE SCHEMA {name};
+         CREATE TABLE {name}.events(id bigint PRIMARY KEY, owner text, stamp int, tenant int, divisor int);
+         INSERT INTO {name}.events VALUES (10,'01',1,1,1),(2,'01',1,1,2),
+                                         (3,'1',2,1,1),(9,'01',0,2,0)"
+    )).execute(&pool).await.unwrap();
+    let src = PgSource::history(
+        &name,
+        &format!("SELECT id, owner, stamp, 10/divisor AS v FROM {name}.events WHERE tenant=$1"),
+        "owner",
+        "stamp",
+    )
+    .unwrap()
+    .bind(1i32)
+    .unwrap();
+    let feed = src.start(&pool).await.unwrap();
+    let mut changed = feed.subscribe();
+    let (cursor, events) = feed.history_for("01").unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["id"], "2");
+    assert_eq!(events[1]["id"], "10");
+    assert_eq!(feed.history_for("1").unwrap().1[0]["id"], "3");
+    // The untouched owner's expression would fail if this refresh evaluated it.
+    sqlx::query(&format!("UPDATE {name}.events SET divisor=0 WHERE id=3"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(src.load(&pool).await.is_err());
+    for _ in 0..2 {
+        src.install_trigger(&pool, &name, "events").await.unwrap();
+    }
+    sqlx::query(&format!("UPDATE {name}.events SET stamp=0 WHERE id=10"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(3), changed.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let delta: Value = serde_json::from_str(&feed.sync(Some(cursor)).text).unwrap();
+    assert_eq!(delta["changes"][0]["set"].as_object().unwrap().len(), 1);
+    assert_eq!(feed.history_for("01").unwrap().1[0]["id"], "10");
+
+    let prior = feed.sync(None).cursor;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(&format!(
+        "UPDATE {name}.events SET divisor=5 WHERE id=3;
+        UPDATE {name}.events SET owner='1' WHERE id=2;
+        UPDATE {name}.events SET tenant=2 WHERE id=10"
+    ))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    src.notify_id(&mut *tx, "1").await.unwrap();
+    tx.commit().await.unwrap();
+    timeout(Duration::from_secs(3), changed.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let frame = feed.sync(Some(prior));
+    let delta: Value = serde_json::from_str(&frame.text).unwrap();
+    assert_eq!(delta["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(delta["changes"][0]["remove"], json!(["01"]));
+    assert!(feed.history_for("01").is_none());
+    let (rev, rows) = feed.history_for("1").unwrap();
+    assert_eq!(rev, frame.cursor);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], "2");
+    assert_eq!(rows[1]["v"], 2);
+    for sql in [
+        "DELETE FROM events WHERE id=2",
+        "INSERT INTO events VALUES (5,'next',8,1,1)",
+        "UPDATE events SET owner='other' WHERE id=5",
+        "TRUNCATE events",
+    ] {
+        sqlx::query(&sql.replace("events", &format!("{name}.events")))
+            .execute(&pool)
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(3), changed.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        let current: Value = serde_json::from_str(&feed.sync(None).text).unwrap();
+        assert_eq!(current["rows"], json!(src.load(&pool).await.unwrap()));
+    }
+    assert!(feed.history_for("1").is_none());
+    drop(feed);
+    sqlx::query(&format!("DROP SCHEMA {name} CASCADE"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn history_handles_uuid_quoted_columns_and_reverse_commit_order() {
+    let pool = database().await;
+    let name = format!("uuid_{}", rand::random::<u64>());
+    let key = r#"team"$ds$'\id"#;
+    let column = r#""team""$ds$'\id""#;
+    let uuid = "aaaaaaaa-bbbb-cccc-dddd-000000000001";
+    sqlx::raw_sql(&format!("CREATE SCHEMA {name}; CREATE TABLE {name}.events(id bigint PRIMARY KEY, {column} uuid, ts timestamptz DEFAULT now())"))
+        .execute(&pool).await.unwrap();
+    let src = PgSource::history(&name, &format!("SELECT * FROM {name}.events"), key, "ts").unwrap();
+    src.install_trigger(&pool, &name, "events").await.unwrap();
+    let feed = src.start(&pool).await.unwrap();
+    let mut changed = feed.subscribe();
+    let insert = format!("INSERT INTO {name}.events(id,{column}) VALUES($1,'{uuid}')");
+    let mut first = pool.begin().await.unwrap();
+    sqlx::query(&insert)
+        .bind(1i64)
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    let mut other = pool.begin().await.unwrap();
+    sqlx::query(&insert)
+        .bind(3i64)
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    other.rollback().await.unwrap();
+    sqlx::query(&insert)
+        .bind(2i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(3), changed.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let events = feed.history_for(uuid.to_uppercase()).unwrap().1;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["id"], "2");
+    assert_eq!(events[0][key], uuid);
+    first.commit().await.unwrap();
+    timeout(Duration::from_secs(3), changed.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let rows = feed.history_for(uuid).unwrap().1;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], "1");
+    assert_eq!(rows[1]["id"], "2");
+    assert_eq!(json!(rows), src.load(&pool).await.unwrap()[0]["history"]);
+    drop(feed);
+    sqlx::query(&format!("DROP SCHEMA {name} CASCADE"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn history_manual_writer_recovers_from_duplicate_events_without_a_new_hint() {
+    let pool = database().await;
+    let table = format!("manual_{}", rand::random::<u64>());
+    sqlx::raw_sql(&format!(
+        "CREATE TABLE {table}(id int, owner bigint, seq int);
+         INSERT INTO {table} VALUES(1,25,0),(1,26,0)"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let src = PgSource::history(&table, &format!("SELECT * FROM {table}"), "owner", "seq").unwrap();
+    let feed = src.start(&pool).await.unwrap();
+    let mut status = feed.status();
+    let mut changes = feed.subscribe();
+    let original = feed.history_for(25).unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(&format!("INSERT INTO {table} VALUES(1,25,2),(2,26,1)"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    for owner in [25, 26] {
+        src.notify_id(&mut *tx, owner).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    timeout(
+        Duration::from_secs(3),
+        status.wait_for(|s| matches!(s, Status::Recovering(_))),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(feed.history_for(25).unwrap(), original);
+    assert_eq!(feed.history_for(26).unwrap().1.len(), 1);
+    assert!(!changes.has_changed().unwrap());
+    sqlx::query(&format!("UPDATE {table} SET id=2 WHERE owner=25 AND seq=2"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(4), changes.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    timeout(
+        Duration::from_secs(4),
+        status.wait_for(|s| matches!(s, Status::Live)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(feed.history_for(25).unwrap().1.len(), 2);
+    assert_eq!(feed.history_for(26).unwrap().1.len(), 2);
+    assert_eq!(
+        serde_json::from_str::<Value>(&feed.sync(None).text).unwrap()["rows"],
+        json!(src.load(&pool).await.unwrap())
+    );
+    drop(feed);
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}

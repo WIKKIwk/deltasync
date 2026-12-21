@@ -140,6 +140,7 @@ impl Order {
             if self.limit.is_some() && Self::include_moved(feed, ids, &rows) {
                 continue;
             }
+            source.validate_history(&rows)?;
             return self.apply(feed, ids, rows);
         }
     }

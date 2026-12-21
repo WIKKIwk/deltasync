@@ -10,7 +10,7 @@ pub(super) fn quote(name: &str) -> Result<String, Error> {
 
 impl PgSource {
     /// Generate PostgreSQL 14+ migration SQL. A keyed trigger sends only
-    /// keys and requires the table's id to match the projection id.
+    /// keys. Match the projection ID, or the owner column for history feeds.
     pub fn trigger_sql(&self, schema: &str, table: &str) -> Result<String, Error> {
         let schema = quote(schema)?;
         let table = quote(table)?;
@@ -20,11 +20,28 @@ impl PgSource {
         // Channel characters are restricted by PgSource::new. Schema and table
         // are quoted separately; never accept a raw SQL fragment for either.
         if self.order.is_some() {
+            // A trigger function can be shared only by tables with the same
+            // key column. Keep the original name for ordinary keyed feeds.
+            let (function, key) = match &self.history_owner {
+                Some(owner) => (
+                    format!(
+                        "deltasync_history_{}",
+                        crate::sequence::fingerprint(std::slice::from_ref(owner))
+                    ),
+                    quote(owner)?,
+                ),
+                None => ("deltasync_key_v2".to_owned(), "id".to_owned()),
+            };
+            // Identifier quoting alone does not escape a dollar-quote delimiter.
+            let mut tag = "ds".to_owned();
+            while key.contains(&format!("${tag}$")) {
+                tag.push('_');
+            }
             // Reuse the statement trigger name on upgrade. A leftover broad
             // notification would defeat every keyed refresh.
             return Ok(format!(
-                r#"CREATE OR REPLACE FUNCTION {schema}.deltasync_key_v2()
-RETURNS trigger LANGUAGE plpgsql AS $ds$
+                r#"CREATE OR REPLACE FUNCTION {schema}.{function}()
+RETURNS trigger LANGUAGE plpgsql AS ${tag}$
 DECLARE
   tag text := 'ds2:' || pg_catalog.pg_current_xact_id()::text || ':';
   payload text;
@@ -32,13 +49,13 @@ BEGIN
   IF TG_OP = 'TRUNCATE' THEN
     payload := '';
   ELSIF TG_OP = 'DELETE' THEN
-    payload := pg_catalog.to_json(OLD.id::text)::text;
+    payload := pg_catalog.to_json(OLD.{key}::text)::text;
   ELSIF TG_OP = 'INSERT' THEN
-    payload := pg_catalog.to_json(NEW.id::text)::text;
-  ELSIF OLD.id::text COLLATE "C" IS DISTINCT FROM NEW.id::text COLLATE "C" THEN
-    payload := pg_catalog.json_build_array(OLD.id::text, NEW.id::text)::text;
+    payload := pg_catalog.to_json(NEW.{key}::text)::text;
+  ELSIF OLD.{key}::text COLLATE "C" IS DISTINCT FROM NEW.{key}::text COLLATE "C" THEN
+    payload := pg_catalog.json_build_array(OLD.{key}::text, NEW.{key}::text)::text;
   ELSE
-    payload := pg_catalog.to_json(NEW.id::text)::text;
+    payload := pg_catalog.to_json(NEW.{key}::text)::text;
   END IF;
   -- NOTIFY must stay under 8000 bytes, including JSON escapes.
   IF pg_catalog.octet_length(tag || payload) >= 8000 THEN
@@ -47,13 +64,13 @@ BEGIN
   PERFORM pg_catalog.pg_notify(TG_ARGV[0], tag || COALESCE(payload, ''));
   RETURN NULL;
 END;
-$ds$;
+${tag}$;
 CREATE OR REPLACE TRIGGER deltasync_{suffix}
 AFTER TRUNCATE ON {schema}.{table}
-FOR EACH STATEMENT EXECUTE FUNCTION {schema}.deltasync_key_v2('{channel}');
+FOR EACH STATEMENT EXECUTE FUNCTION {schema}.{function}('{channel}');
 CREATE OR REPLACE TRIGGER deltasync_row_{suffix}
 AFTER INSERT OR UPDATE OR DELETE ON {schema}.{table}
-FOR EACH ROW EXECUTE FUNCTION {schema}.deltasync_key_v2('{channel}');"#
+FOR EACH ROW EXECUTE FUNCTION {schema}.{function}('{channel}');"#
             ));
         }
         Ok(format!(
