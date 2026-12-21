@@ -235,6 +235,7 @@ async fn run(mode: Option<history::Mode>) {
     // Read and verify a real cold snapshot before sharing its resume cursor.
     let start = Instant::now();
     let (mut cold, _) = connect_async(url.as_str()).await.unwrap();
+    let cold_upgrade = start.elapsed();
     cold.send(Message::text(r#"{"v":1}"#)).await.unwrap();
     let first = cold.next().await.unwrap().unwrap().into_text().unwrap();
     let cold_ms = start.elapsed().as_secs_f64() * 1000.;
@@ -265,13 +266,19 @@ async fn run(mode: Option<history::Mode>) {
     let hello = json!({"v":1,"cursor":cursor}).to_string();
     let (tx, rx) = mpsc::channel(CLIENTS * 2);
     let before = resources.sample();
-    let ack_bytes = stream::iter(0..CLIENTS)
+    // Exclude process sampling from the wall clock and keep the old join
+    // resource report for comparison with earlier benchmark runs.
+    let joining = Instant::now();
+    let results = stream::iter(0..CLIENTS)
         .map(|client| {
             let (url, hello, tx, cursor) = (&url, &hello, tx.clone(), &cursor);
             async move {
+                let connect = Instant::now();
                 let (mut ws, _) = connect_async(url.as_str()).await.unwrap();
+                let upgraded = Instant::now();
                 ws.send(Message::text(hello.clone())).await.unwrap();
                 let ack = ws.next().await.unwrap().unwrap().into_text().unwrap();
+                let resumed = Instant::now();
                 let frame: Value = serde_json::from_str(&ack).unwrap();
                 assert_eq!(frame["changes"], json!([]));
                 assert_eq!(frame["cursor"], *cursor);
@@ -299,14 +306,21 @@ async fn run(mode: Option<history::Mode>) {
                         }
                     }
                 });
-                ack.len()
+                (ack.len(), upgraded - connect, resumed - upgraded)
             }
         })
         .buffer_unordered(48)
-        .fold(0usize, |n, b| async move { n + b })
+        .collect::<Vec<_>>()
         .await;
+    let join_ms = joining.elapsed().as_secs_f64() * 1000.;
     drop(tx);
     let joined = before.report(&resources.sample());
+    assert_eq!(results.len(), CLIENTS);
+    let ack_bytes: usize = results.iter().map(|r| r.0).sum();
+    let mut upgrades: Vec<_> = results.iter().map(|r| r.1).collect();
+    let mut resumes: Vec<_> = results.iter().map(|r| r.2).collect();
+    let startup = json!({"cold_upgrade_ms":cold_upgrade.as_secs_f64()*1000.,
+        "join_ms":join_ms,"upgrade_ms":latency(&mut upgrades),"resume_ms":latency(&mut resumes)});
     let mut driver = Driver {
         db,
         resources,
@@ -322,7 +336,7 @@ async fn run(mode: Option<history::Mode>) {
         let _ = driver.measure(Edit::History(mode), 2, 0).await;
         let history = driver.measure(Edit::History(mode), 10, 2).await;
         let result = json!({"history":history,"rows":ROWS,"clients":CLIENTS,"owners":history::OWNERS,
-            "cold_ms":cold_ms,"cold_json_bytes":size,"join":joined,"hello_bytes":hello.len()*CLIENTS,
+            "cold_ms":cold_ms,"startup":startup,"cold_json_bytes":size,"join":joined,"hello_bytes":hello.len()*CLIENTS,
             "ack_bytes":ack_bytes});
         println!("BENCH_RESULT {result}");
         return;
@@ -332,7 +346,7 @@ async fn run(mode: Option<history::Mode>) {
         let status = driver.measure(Edit::Status, 10, 2).await;
         let reorder = driver.measure(Edit::Move, 5, 0).await;
         let mixed = driver.measure(Edit::Mixed, 5, 0).await;
-        let result = json!({"rows":ROWS,"clients":CLIENTS,"cold_ms":cold_ms,"cold_json_bytes":size,
+        let result = json!({"rows":ROWS,"clients":CLIENTS,"cold_ms":cold_ms,"startup":startup,"cold_json_bytes":size,
             "status":status,"reorder":reorder,"mixed":mixed});
         println!("BENCH_RESULT {result}");
         return;
@@ -341,7 +355,7 @@ async fn run(mode: Option<history::Mode>) {
     let status = driver.measure(Edit::Status, 60, 5).await;
     let reorder = driver.measure(Edit::Move, 10, 0).await;
     let mixed = driver.measure(Edit::Mixed, 12, 0).await;
-    let result = json!({"mixed":mixed,"rows":ROWS,"clients":CLIENTS,"cold_ms":cold_ms,"cold_json_bytes":size,
+    let result = json!({"mixed":mixed,"rows":ROWS,"clients":CLIENTS,"cold_ms":cold_ms,"startup":startup,"cold_json_bytes":size,
         "join":joined,"hello_bytes":hello.len()*CLIENTS,"ack_bytes":ack_bytes,
         "status":status,"reorder":reorder});
     println!("BENCH_RESULT {result}");
