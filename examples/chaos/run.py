@@ -44,6 +44,9 @@ def run(directory, binary):
                                   stdout=sp.PIPE, text=True)
                 port = str(int(server.stdout.readline()))
                 reply = port
+            elif command == "rss":
+                reply = sp.check_output(["ps", "-o", "rss=", "-p", str(server.pid)],
+                                        text=True).strip()
             elif command == "kill":
                 stop(server)
                 server = None
@@ -56,7 +59,7 @@ def run(directory, binary):
             driver.stdin.write(reply + "\n")
             driver.stdin.flush()
         if driver.wait() != 0:
-            raise RuntimeError("chaos driver failed")
+            raise RuntimeError(f"chaos driver failed (server status {server.poll() if server else None})")
     finally:
         signal.alarm(0)
         stop(driver)

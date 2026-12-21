@@ -13,7 +13,10 @@ use tokio::{
     net::{TcpListener, TcpStream},
     time::timeout,
 };
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Error, Message, error::ProtocolError, protocol::Role},
+};
 
 const ROWS: usize = 100_000;
 const CLIENTS: usize = 2_000;
@@ -141,26 +144,50 @@ impl View {
         frame
     }
 
-    async fn join(&mut self, url: &str, changes: usize) -> Vec<Socket> {
+    async fn join(&mut self, url: &str, replay: Option<usize>) -> Vec<Socket> {
         let hello = json!({"v":1,"cursor":self.cursor}).to_string();
         let hello = hello.as_str();
+        // A server restart invalidates every cursor. Bound concurrent cold
+        // transfers, keeping all completed sockets connected for the next edit.
+        let width = if replay.is_some() { CLIENTS } else { 32 };
         let mut pending = stream::iter(0..CLIENTS)
             .map(|_| async move {
                 let mut socket = open(url, hello).await;
                 let frame = read(&mut socket).await;
+                if replay.is_none() {
+                    // Release the load generator's multi-MiB read buffer.
+                    // No writer is active between snapshot and the barrier.
+                    // Keep the same upgraded TCP connection for live edits.
+                    socket =
+                        WebSocketStream::from_raw_socket(socket.into_inner(), Role::Client, None)
+                            .await;
+                }
                 (socket, frame)
             })
-            .buffer_unordered(CLIENTS);
+            .buffer_unordered(width);
         let mut sockets = Vec::with_capacity(CLIENTS);
         let mut reference = None;
         while let Some((ws, frame)) = pending.next().await {
             if let Some(first) = &reference {
                 assert!(first == &frame, "different client response");
             } else {
-                self.apply(&frame, changes);
+                if let Some(changes) = replay {
+                    self.apply(&frame, changes);
+                } else {
+                    let next = Self::snapshot(&frame);
+                    assert_ne!(next.cursor["epoch"], self.cursor["epoch"]);
+                    *self = next;
+                }
                 reference = Some(frame);
             }
             sockets.push(ws);
+            if replay.is_none() && sockets.len().is_multiple_of(500) {
+                eprintln!(
+                    "fresh snapshots={} server_rss_kib={}",
+                    sockets.len(),
+                    request("rss")
+                );
+            }
         }
         assert_eq!(sockets.len(), CLIENTS);
         sockets
@@ -202,7 +229,99 @@ async fn catch_up(ws: &mut Socket, history: &[Value]) {
     }
 }
 
-async fn run(pool: PgPool) {
+async fn disconnected(sockets: Vec<Socket>) {
+    assert_eq!(sockets.len(), CLIENTS);
+    stream::iter(sockets)
+        .for_each_concurrent(CLIENTS, |mut socket| async move {
+            loop {
+                match socket.next().await {
+                    None
+                    | Some(Ok(Message::Close(_)))
+                    | Some(Err(
+                        Error::Io(_) | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake),
+                    )) => break,
+                    Some(Ok(Message::Ping(_))) => continue,
+                    _ => panic!("expected disconnect without any additional data"),
+                }
+            }
+        })
+        .await;
+}
+
+// Only HTTP 503 is an acceptable response during database recovery.
+async fn available(url: &str) -> bool {
+    match connect_async(url).await {
+        Ok(_) => true,
+        Err(Error::Http(response)) if response.status() == 503 => false,
+        _ => panic!("unexpected response during recovery"),
+    }
+}
+
+async fn database_crash(
+    dir: &Path,
+    pool: PgPool,
+    url: &str,
+    sockets: Vec<Socket>,
+    view: &mut View,
+) -> (PgPool, Vec<Socket>) {
+    // The committed status must survive WAL recovery. The uncommitted
+    // value must never appear on any socket or in the replacement SELECT.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("UPDATE orders SET status=-1 WHERE id=77")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    request("crash");
+    disconnected(sockets).await;
+    assert!(!available(url).await, "stale feed allowed a new connection");
+    drop(tx);
+    drop(pool);
+    let start = Instant::now();
+    request("resume");
+    let pool = db(dir).await;
+    while !available(url).await {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let ready = start.elapsed();
+    let mut sockets = view.join(url, Some(0)).await;
+    let elapsed = start.elapsed();
+    verify(&pool, &view.rows).await;
+    assert_eq!(view.rows[76], 1);
+    edit(&pool, 78).await;
+    deliver(&mut sockets, view).await;
+    verify(&pool, &view.rows).await;
+    eprintln!(
+        "postgres immediate stop disconnected={CLIENTS} offline=503 ready_ms={} recovered={CLIENTS} total_ms={} rollback=ok",
+        ready.as_millis(),
+        elapsed.as_millis()
+    );
+    (pool, sockets)
+}
+
+async fn restart(pool: &PgPool, url: &str, sockets: Vec<Socket>, view: &mut View) {
+    request("kill");
+    disconnected(sockets).await;
+    edit(pool, 99999).await;
+    let start = Instant::now();
+    let port = request("start");
+    assert_eq!(url, format!("ws://127.0.0.1:{port}/orders"));
+    let ready = start.elapsed();
+    eprintln!("waiting for fresh snapshots");
+    let mut sockets = view.join(url, None).await;
+    let elapsed = start.elapsed();
+    verify(pool, &view.rows).await;
+    assert_eq!(view.rows[99998], 1);
+    edit(pool, 99).await;
+    deliver(&mut sockets, view).await;
+    verify(pool, &view.rows).await;
+    eprintln!(
+        "server restart ready_ms={} fresh_snapshots={CLIENTS} total_ms={} live=ok",
+        ready.as_millis(),
+        elapsed.as_millis()
+    );
+}
+
+async fn run(dir: &Path, pool: PgPool) {
     sqlx::raw_sql(&format!(
         "CREATE TABLE orders(id int PRIMARY KEY, status int NOT NULL);
         INSERT INTO orders SELECT n,0 FROM generate_series(1,{ROWS}) n;"
@@ -220,12 +339,13 @@ async fn run(pool: PgPool) {
     drop(cold);
     verify(&pool, &view.rows).await;
     let start = Instant::now();
-    let mut sockets = view.join(&url, 0).await;
+    let mut sockets = view.join(&url, Some(0)).await;
     eprintln!(
         "baseline rows={ROWS} clients={CLIENTS} join_ms={}",
         start.elapsed().as_millis()
     );
 
+    eprintln!("warm server_rss_kib={}", request("rss"));
     // Leave 100 sockets unread while the other 1,900 consume live changes.
     let mut slow = sockets.split_off(CLIENTS - 100);
     let mut history = Vec::new();
@@ -248,7 +368,7 @@ async fn run(pool: PgPool) {
     let barrier = read(&mut probe).await;
     drop(probe);
     let start = Instant::now();
-    let mut sockets = view.join(&url, 1).await;
+    let mut sockets = view.join(&url, Some(1)).await;
     let elapsed = start.elapsed();
     assert_eq!(
         view.cursor,
@@ -262,15 +382,18 @@ async fn run(pool: PgPool) {
     edit(&pool, 77).await;
     deliver(&mut sockets, &mut view).await;
     verify(&pool, &view.rows).await;
+    let (pool, sockets) = database_crash(dir, pool, &url, sockets, &mut view).await;
+    restart(&pool, &url, sockets, &mut view).await;
 }
 
 #[tokio::main]
 async fn main() {
     let args: Vec<_> = std::env::args().collect();
-    let pool = db(Path::new(&args[2])).await;
+    let dir = Path::new(&args[2]);
+    let pool = db(dir).await;
     match args[1].as_str() {
         "serve" => serve(pool, args[3].parse().unwrap()).await,
-        "clients" => timeout(Duration::from_secs(100), run(pool))
+        "clients" => timeout(Duration::from_secs(100), run(dir, pool))
             .await
             .expect("chaos timeout"),
         _ => panic!("use run.py"),
