@@ -106,7 +106,7 @@ class DeltaView {
   DeltaView._(this._state, this.cursor, this.live);
   DeltaView disconnected() => DeltaView._(_state, cursor, false);
   String encode() => jsonEncode({'v': 1, 'cursor': cursor, 'rows': rows});
-  String get hello => jsonEncode({'v': 1, 'cursor': cursor});
+  String get hello => jsonEncode({'v': 1, 'cursor': cursor, 'set_many': true});
 
   /// Apply all missed changes together. Failure leaves [previous] untouched.
   static DeltaView decode(String message, {DeltaView? previous}) {
@@ -139,6 +139,29 @@ class DeltaView {
     var ids = previous._state.ids;
     for (final raw in changes) {
       final change = _map(raw);
+      // One shared patch, applied atomically to distinct existing rows.
+      // A malformed group cannot be combined with order or membership edits.
+      if (change.containsKey('set_many')) {
+        final group = _map(change['set_many']);
+        final targets = _ids(group['ids']);
+        final fields = _map(group['fields']);
+        _require(change.length == 1 &&
+            group.length == 2 &&
+            targets.length >= 2 &&
+            fields.isNotEmpty &&
+            !fields.containsKey('id'));
+        final patch = _freeze(fields) as RowData;
+        final seen = <String>{};
+        for (final id in targets) {
+          final key = byId.key(id);
+          if (key == null || !seen.add(id)) {
+            throw const FormatException('Invalid batch target');
+          }
+          byId.update(
+              key, UnmodifiableMapView(Map.of(byId.at(key))..addAll(patch)));
+        }
+        continue;
+      }
       _require(change.isNotEmpty &&
           change.keys.every(const {
             'set',

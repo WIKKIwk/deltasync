@@ -140,7 +140,7 @@ class DeltaSync {
           onDone: () => fail(StateError('Socket closed')));
       void hello() {
         if (generation == _generation) {
-          socket.sink.add(_current?.hello ?? '{"v":1}');
+          socket.sink.add(_current?.hello ?? '{"v":1,"set_many":true}');
         }
       }
 
