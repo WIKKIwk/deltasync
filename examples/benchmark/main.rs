@@ -195,7 +195,6 @@ impl Driver {
                 }
                 publisher.push(signals.elapsed());
                 tx.commit().await.unwrap();
-                transaction.push(start.elapsed());
             } else {
                 let result = sqlx::query(&sql)
                     .bind(value)
@@ -205,6 +204,7 @@ impl Driver {
                     .unwrap();
                 assert_eq!(result.rows_affected(), 1);
             }
+            transaction.push(start.elapsed());
             let mut earliest = Duration::MAX;
             let mut worst = Duration::ZERO;
             for _ in 0..CLIENTS {
@@ -239,7 +239,7 @@ impl Driver {
         let snapshot_ms = (!snapshots.is_empty()).then(|| latency(&mut snapshots));
         // Receipts are timestamped before JSON parsing. Task completion
         // order on the channel can differ from socket receipt order.
-        let phases = mixed.then(|| {
+        let phases = if mixed {
             json!({
                 "publisher_calls_per_update": if batch { 1 } else { WIDTH },
                 "publisher_ms":latency(&mut publisher),
@@ -247,7 +247,13 @@ impl Driver {
                 "first_client_ms":latency(&mut first_client),
                 "first_to_last_ms":latency(&mut spread),
             })
-        });
+        } else {
+            json!({
+                "statement_ms":latency(&mut transaction),
+                "first_client_ms":latency(&mut first_client),
+                "first_to_last_ms":latency(&mut spread),
+            })
+        };
         json!({"phases":phases,"snapshot_ms":snapshot_ms,"updates":rounds,"width":width,"notifications":notifications,"deliveries":samples.len(),"json_bytes":bytes,
             "delivery_ms":latency(&mut samples),"last_client_ms":latency(&mut last),
             "usage":usage,"sql":metrics::statements(&self.db,rounds,width,read_width).await})
