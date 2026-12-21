@@ -209,8 +209,8 @@ impl Windows {
                             continue;
                         }
                         if update!=slot.cursor {
-                            let (next,frame)=slot.feed.socket_frame(slot.cursor,slot.set_many);
-                            if !reply(&mut socket,slot.id,frame.as_str()).await{return}
+                            let (next,frame)=slot.feed.window_frame(slot.cursor,slot.set_many,slot.id);
+                            if !send(&mut socket,Message::Text(frame)).await{return}
                             slot.cursor=Some(next);
                         }
                         active.push(slot);
@@ -267,8 +267,8 @@ impl Windows {
                         }
                         continue;
                     };
-                    let (next, frame) = slot.feed.socket_frame(slot.cursor, slot.set_many);
-                    if !reply(&mut socket, id, frame.as_str()).await {
+                    let (next, frame) = slot.feed.window_frame(slot.cursor, slot.set_many, id);
+                    if !send(&mut socket, Message::Text(frame)).await {
                         return;
                     }
                     slot.cursor = Some(next);

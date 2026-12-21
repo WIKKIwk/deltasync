@@ -74,6 +74,16 @@ pub(super) fn shared_patch(
 pub(super) struct CachedFrame {
     base: Option<Cursor>,
     text: Utf8Bytes,
+    // One common subscription ID only, never a map of client-provided IDs.
+    tagged: Option<(u32, Utf8Bytes)>,
+}
+
+fn tag(id: u32, body: &str) -> Utf8Bytes {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(body.len() + 11);
+    writeln!(out, "{id}").unwrap();
+    out.push_str(body);
+    out.into()
 }
 
 // Expose the exact same allocation used by the public snapshot API.
@@ -86,28 +96,67 @@ impl AsRef<[u8]> for SharedText {
 }
 
 impl Feed {
-    pub(crate) fn socket_frame(&self, from: Option<Cursor>, set_many: bool) -> (Cursor, Utf8Bytes) {
+    fn socket_frame(&self, from: Option<Cursor>, set_many: bool) -> (Cursor, Utf8Bytes) {
+        self.frame_for(from, set_many, None)
+    }
+
+    pub(crate) fn window_frame(
+        &self,
+        from: Option<Cursor>,
+        set_many: bool,
+        id: u32,
+    ) -> (Cursor, Utf8Bytes) {
+        self.frame_for(from, set_many, Some(id))
+    }
+
+    fn frame_for(
+        &self,
+        from: Option<Cursor>,
+        set_many: bool,
+        window: Option<u32>,
+    ) -> (Cursor, Utf8Bytes) {
         let mut state = self.state.lock().unwrap();
         let base = state.replay_base(from);
-        if set_many
-            && base.is_some_and(|c| state.cursor.rev - c.rev == 1)
+        let cursor = state.cursor;
+        let text = if set_many
+            && base.is_some_and(|c| cursor.rev - c.rev == 1)
             && let Some(frame) = &state.many_frame
         {
-            return (state.cursor, frame.clone());
-        }
-        if let Some(cached) = &state.socket_frame
-            && cached.base == base
-        {
-            return (state.cursor, cached.text.clone());
-        }
-        let frame = state.frame(base);
-        let bytes = Bytes::from_owner(SharedText(frame.text));
-        let text = Utf8Bytes::try_from(bytes).expect("shared str is UTF-8");
-        state.socket_frame = Some(CachedFrame {
-            base,
-            text: text.clone(),
-        });
-        (frame.cursor, text)
+            frame.clone()
+        } else {
+            if state.socket_frame.as_ref().is_none_or(|f| f.base != base) {
+                let frame = state.frame(base);
+                let bytes = Bytes::from_owner(SharedText(frame.text));
+                let text = Utf8Bytes::try_from(bytes).expect("shared str is UTF-8");
+                state.socket_frame = Some(CachedFrame {
+                    base,
+                    text,
+                    tagged: None,
+                });
+            }
+            let cached = state.socket_frame.as_mut().unwrap();
+            if let Some(id) = window
+                && base.is_some()
+                && cached.text.len() <= 4096
+            {
+                let (key, tagged) = cached
+                    .tagged
+                    .get_or_insert_with(|| (id, tag(id, &cached.text)));
+                if *key == id {
+                    return (cursor, tagged.clone());
+                }
+            }
+            cached.text.clone()
+        };
+        // Copy large snapshots, alternate IDs and negotiated patches outside the lock.
+        drop(state);
+        (
+            cursor,
+            match window {
+                Some(id) => tag(id, &text),
+                None => text,
+            },
+        )
     }
 
     /// Mount behind the host's authentication and authorization middleware.
@@ -226,6 +275,54 @@ mod tests {
     }
 
     #[test]
+    fn tagged_frames_are_scoped_to_the_id_gap_and_publication() {
+        let feed = Feed::new(rows(0)).unwrap();
+        let base = Some(feed.sync(None).cursor);
+        let one = Some(feed.publish(rows(1)).unwrap());
+        let (_, first) = feed.window_frame(base, false, 7);
+        assert_eq!(first.as_ptr(), feed.window_frame(base, true, 7).1.as_ptr());
+        assert_eq!(first.as_str(), format!("7\n{}", feed.sync(base).text));
+        for id in [u32::MAX, 7] {
+            let raw = feed.sync(base).text;
+            assert_eq!(
+                feed.window_frame(base, false, id).1.as_str(),
+                format!("{id}\n{raw}")
+            );
+            assert_eq!(feed.socket_frame(base, false).1.as_str(), raw.as_ref());
+        }
+        feed.publish(rows(2)).unwrap();
+        for from in [base, one, None] {
+            let expected = feed.sync(from);
+            let (cursor, text) = feed.window_frame(from, true, 7);
+            assert_eq!(expected.cursor, cursor);
+            assert_eq!(text.as_str(), format!("7\n{}", expected.text));
+        }
+        assert!(
+            feed.state
+                .lock()
+                .unwrap()
+                .socket_frame
+                .as_ref()
+                .unwrap()
+                .tagged
+                .is_none()
+        );
+        feed.publish(vec![json!({"id":"a","value":"x".repeat(5000)})])
+            .unwrap();
+        feed.window_frame(one, false, 7);
+        assert!(
+            feed.state
+                .lock()
+                .unwrap()
+                .socket_frame
+                .as_ref()
+                .unwrap()
+                .tagged
+                .is_none()
+        );
+    }
+
+    #[test]
     fn grouped_frames_respect_negotiation_history_and_retention() {
         let rows = |status| {
             ["1", "01", "a\"", "ü"]
@@ -236,6 +333,12 @@ mod tests {
         let base = Some(feed.sync(None).cursor);
         let first = Some(feed.publish(rows(1)).unwrap());
         let (_, compact) = feed.socket_frame(base, true);
+        let raw = feed.window_frame(base, false, 1).1;
+        assert_eq!(
+            feed.window_frame(base, true, 1).1.as_str(),
+            format!("1\n{compact}")
+        );
+        assert_eq!(feed.window_frame(base, false, 1).1, raw);
         let frame: Value = serde_json::from_str(&compact).unwrap();
         assert_eq!(
             frame["changes"][0],
