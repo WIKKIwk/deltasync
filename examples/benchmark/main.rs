@@ -107,6 +107,22 @@ impl Edit {
             return;
         }
         if matches!(self, Self::Mixed) {
+            if let Some(group) = change.get("set_many") {
+                assert_eq!(change.as_object().unwrap().len(), 1);
+                assert_eq!(group.as_object().unwrap().len(), 2);
+                assert_eq!(group["fields"], json!({"status":value}));
+                let ids = group["ids"].as_array().unwrap();
+                assert_eq!(ids.len(), WIDTH);
+                let mut seen = [false; WIDTH];
+                for id in ids {
+                    let text = id.as_str().unwrap();
+                    let key: usize = text.parse().unwrap();
+                    assert_eq!(text, key.to_string());
+                    assert!((1..=WIDTH).contains(&key) && !seen[key - 1]);
+                    seen[key - 1] = true;
+                }
+                return;
+            }
             assert_eq!(change["set"].as_object().unwrap().len(), WIDTH);
             for key in 1..=WIDTH {
                 assert_eq!(change["set"][key.to_string()]["status"], value);
@@ -164,6 +180,7 @@ impl Driver {
         let mut transaction = Vec::with_capacity(rounds);
         let mut first_client = Vec::with_capacity(rounds);
         let mut spread = Vec::with_capacity(rounds);
+        let mut shared = 0usize;
         let mut bytes = 0usize;
         let mut seen = vec![0; CLIENTS];
         metrics::reset(&self.db).await;
@@ -212,6 +229,9 @@ impl Driver {
                 assert_ne!(seen[msg.client], round, "duplicate delivery");
                 seen[msg.client] = round;
                 edit.verify(&msg.frame, self.revision, step);
+                if mixed && msg.frame["changes"][0].get("set_many").is_some() {
+                    shared += 1;
+                }
                 let elapsed = msg.at.duration_since(start);
                 samples.push(elapsed);
                 earliest = earliest.min(elapsed);
@@ -254,7 +274,7 @@ impl Driver {
                 "first_to_last_ms":latency(&mut spread),
             })
         };
-        json!({"phases":phases,"snapshot_ms":snapshot_ms,"updates":rounds,"width":width,"notifications":notifications,"deliveries":samples.len(),"json_bytes":bytes,
+        json!({"shared_deliveries":shared,"phases":phases,"snapshot_ms":snapshot_ms,"updates":rounds,"width":width,"notifications":notifications,"deliveries":samples.len(),"json_bytes":bytes,
             "delivery_ms":latency(&mut samples),"last_client_ms":latency(&mut last),
             "usage":usage,"sql":metrics::statements(&self.db,rounds,width,read_width).await})
     }
@@ -296,7 +316,13 @@ async fn run(mode: Option<history::Mode>) {
         memory::run(db, resources, cursor).await;
         return;
     }
-    let hello = json!({"v":1,"cursor":cursor}).to_string();
+    // Use the same client and hello on both builds. Older servers ignore
+    // the capability and the verifier checks either wire representation.
+    let mut hello = json!({"v":1,"cursor":cursor});
+    if std::env::var_os("BENCH_SET_MANY").is_some() {
+        hello["set_many"] = Value::Bool(true);
+    }
+    let hello = hello.to_string();
     let (tx, rx) = mpsc::channel(CLIENTS * 2);
     let before = resources.sample();
     // Exclude process sampling from the wall clock and keep the old join
