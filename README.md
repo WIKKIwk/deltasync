@@ -20,7 +20,7 @@ The Rust and Dart snippets pin tested Git commits. Git must have read access to 
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "912befce96909e47c1125c7d781aa3cbf117cbbf" }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "49294f1d36f08b7e190cb011ae17f73ec900dba7" }
 axum = "0.8"
 serde_json = "1"
 ```
@@ -77,7 +77,8 @@ Use one instance per account and permission scope. Listeners of the same
 name share one subscription. The first listener opens the transport.
 The last cancellation closes it. Pass an optional scoped `ViewCache`
 to keep separate journals per window. See [limits, wire format and the
-2,000-socket comparison](docs/windows.md).
+2,000-socket comparison](docs/windows.md) and the [single-window update
+measurements](docs/windows-solo.md).
 
 ## Connect PostgreSQL
 
@@ -85,7 +86,7 @@ Enable `postgres` to use an existing SQLx 0.8 pool. The default build skips SQLx
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "912befce96909e47c1125c7d781aa3cbf117cbbf", features = ["postgres"] }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "49294f1d36f08b7e190cb011ae17f73ec900dba7", features = ["postgres"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

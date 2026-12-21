@@ -52,6 +52,9 @@ original single-view routes.
 
 ## Matched release benchmark
 
+For the subsequent dispatch and frame reuse changes, see the
+[single-window update benchmark](windows-solo.md).
+
 One local PostgreSQL table held 100,000 rows. The left and right feeds
 covered disjoint halves of 50,000 rows. Both used keyed reads and the
 same two database listeners in either configuration. The generator first
