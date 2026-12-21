@@ -349,6 +349,8 @@ To regenerate after protocol changes, run `cargo run --quiet --example frames > 
 
 Run `python3 examples/chaos/run.py` on a dedicated test machine to check recovery with 100,000 rows and 2,000 sockets. The [chaos test report](docs/chaos.md) covers prerequisites, automatic cleanup, a damaged Dart cache and the [memory fix](docs/restart-memory.md) for full restarts.
 
+The [30-minute stability test](docs/soak.md) keeps 2,000 sockets open across 3,600 transactions and checks the final 100,000 rows against PostgreSQL. Run `python3 examples/benchmark/soak.py > soak.jsonl` on a dedicated test machine.
+
 The [short benchmark](docs/benchmark.md) measures a 100,000-row feed with 2,000 simultaneous WebSocket clients resuming from a cached snapshot. The report includes CPU, memory, SQL, payload bytes and delivery percentiles.
 
 This preview has no shared history across processes, client-defined pagination, offline write queue or optimistic ACK tracking. Its throughput and reliability under production load have not been established.
