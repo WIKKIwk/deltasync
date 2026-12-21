@@ -159,6 +159,10 @@ impl Driver {
         let mut samples = Vec::with_capacity(rounds * CLIENTS);
         let mut last = Vec::new();
         let mut snapshots = Vec::new();
+        let mut publisher = Vec::with_capacity(rounds);
+        let mut transaction = Vec::with_capacity(rounds);
+        let mut first_client = Vec::with_capacity(rounds);
+        let mut spread = Vec::with_capacity(rounds);
         let mut bytes = 0usize;
         let mut seen = vec![0; CLIENTS];
         metrics::reset(&self.db).await;
@@ -180,10 +184,13 @@ impl Driver {
                 .await
                 .unwrap();
                 assert_eq!(result.rows_affected(), WIDTH as u64);
+                let signals = Instant::now();
                 for key in 1..=WIDTH {
                     source.notify_id(&mut *tx, key).await.unwrap();
                 }
+                publisher.push(signals.elapsed());
                 tx.commit().await.unwrap();
+                transaction.push(start.elapsed());
             } else {
                 let result = sqlx::query(&sql)
                     .bind(value)
@@ -193,6 +200,7 @@ impl Driver {
                     .unwrap();
                 assert_eq!(result.rows_affected(), 1);
             }
+            let mut earliest = Duration::MAX;
             let mut worst = Duration::ZERO;
             for _ in 0..CLIENTS {
                 let msg = self.rx.recv().await.unwrap();
@@ -201,10 +209,13 @@ impl Driver {
                 edit.verify(&msg.frame, self.revision, step);
                 let elapsed = msg.at.duration_since(start);
                 samples.push(elapsed);
+                earliest = earliest.min(elapsed);
                 worst = worst.max(elapsed);
                 bytes += msg.bytes;
             }
             last.push(worst);
+            first_client.push(earliest);
+            spread.push(worst - earliest);
             if let Some(probe) = &mut self.probe {
                 snapshots.push(probe.check(edit, step, self.revision).await);
             }
@@ -221,7 +232,17 @@ impl Driver {
             tokio::time::sleep(Duration::from_millis(75)).await;
         }
         let snapshot_ms = (!snapshots.is_empty()).then(|| latency(&mut snapshots));
-        json!({"snapshot_ms":snapshot_ms,"updates":rounds,"width":width,"notifications":notifications,"deliveries":samples.len(),"json_bytes":bytes,
+        // Receipts are timestamped before JSON parsing. Task completion
+        // order on the channel can differ from socket receipt order.
+        let phases = mixed.then(|| {
+            json!({
+                "publisher_ms":latency(&mut publisher),
+                "transaction_ms":latency(&mut transaction),
+                "first_client_ms":latency(&mut first_client),
+                "first_to_last_ms":latency(&mut spread),
+            })
+        });
+        json!({"phases":phases,"snapshot_ms":snapshot_ms,"updates":rounds,"width":width,"notifications":notifications,"deliveries":samples.len(),"json_bytes":bytes,
             "delivery_ms":latency(&mut samples),"last_client_ms":latency(&mut last),
             "usage":usage,"sql":metrics::statements(&self.db,rounds,width,read_width).await})
     }
