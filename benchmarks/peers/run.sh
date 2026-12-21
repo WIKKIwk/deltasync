@@ -102,5 +102,18 @@ SQL
   sleep 5
   docker logs "$service" 2>&1 |tail -10 |cut -c1-250
   [[ $(docker inspect -f '{{.State.Running}}' "$service") == true ]]
+  URL="$url" JWT_SECRET="$secret" timeout 150 python3 benchmarks/peers/collect.py "$kind" "$service" "$db"
 )
-for kind in supabase electric; do run_case "$kind"; done
+mkdir -p "$RUNNER_TEMP/results"
+fail=0
+for kind in supabase electric delta; do
+  if [[ $kind == delta ]]; then
+    cargo build --locked --release --features postgres --example benchmark
+  fi
+  set +e
+  run_case "$kind"
+  status=$?
+  set -e
+  if (( status )); then fail=1; fi
+done
+exit "$fail"
