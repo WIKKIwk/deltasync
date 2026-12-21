@@ -67,7 +67,8 @@ per-connection allocations.
 One additional pair failed to get local TCP addresses on both builds during
 rapid repetitions. There were over 21,000 loopback sockets in TIME_WAIT.
 Separate runs also saw a connection reset during opening on each build.
-These failures are excluded from timing and the reset cause remains open.
+These failures are excluded from timing. Subsequent [TCP experiments](chaos-tcp.md)
+reproduced the opening failure and changed how the driver handles bursts and teardown.
 All completed pairs passed the data, recovery and Dart checks.
 
 ## Reproduce

@@ -24,6 +24,9 @@ writing. The WebSocket service binds to a new loopback port. No database URL,
 credentials or changes to a host app are required. The runner stops its own
 children and cluster on exit. A failed assertion or timeout fails the command.
 The 120-second watchdog starts after the build and dependency setup.
+Use `--repeat 6` for six consecutive rounds with fresh clusters and one build.
+With `netstat` installed, add `--tcp-stats` to count loopback TIME_WAIT entries
+for the test listener in each direction. See [TCP admission and port reuse](chaos-tcp.md).
 
 ## What the checks cover
 
@@ -37,9 +40,11 @@ The 120-second watchdog starts after the build and dependency setup.
   changes. A separate client requests an 8 KiB TCP receive buffer and leaves
   its large initial snapshot unread. It must later receive the original image
   and every edit in order. Both separate and coalesced replays are valid.
-* The driver drops the 2,000 transports without a close handshake. An observer
-  confirms a change committed during the gap. All 2,000 warm opens start in one
-  burst, replay that change and receive the next live edit.
+* After checking delivery, the driver injects an abrupt network loss on
+  2,000 load transports. An observer confirms a change committed during
+  the gap. The driver queues all 2,000 warm requests together and allows
+  up to 96 concurrent opens through the hello write. All clients must
+  replay that change and receive the next live edit.
 * PostgreSQL stops in immediate mode with one transaction open. Every socket
   must disconnect, and the route must reject upgrades with HTTP 503. After WAL
   recovery, the committed row must survive and the uncommitted value must be

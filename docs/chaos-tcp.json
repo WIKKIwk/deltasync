@@ -1,0 +1,213 @@
+{
+  "rows": 100000,
+  "clients": 2000,
+  "open_limit": 96,
+  "cold_limit": 32,
+  "baseline": {
+    "rounds": [
+      {
+        "join_ms": 82,
+        "warm_kib": 110800,
+        "replay_ms": 52,
+        "pg_ready_ms": 170,
+        "pg_total_ms": 234,
+        "server_ready_ms": 56,
+        "snapshots_ms": 1189,
+        "live_us": 11495,
+        "after_kib": 105440,
+        "client_time_wait": 3679,
+        "server_time_wait": 4002
+      },
+      {
+        "join_ms": 71,
+        "warm_kib": 112112,
+        "replay_ms": 51,
+        "pg_ready_ms": 158,
+        "pg_total_ms": 233,
+        "server_ready_ms": 58,
+        "snapshots_ms": 1074,
+        "live_us": 10859,
+        "after_kib": 105472,
+        "client_time_wait": 3688,
+        "server_time_wait": 4002
+      },
+      {
+        "join_ms": 77,
+        "warm_kib": 110736,
+        "replay_ms": 54,
+        "pg_ready_ms": 154,
+        "pg_total_ms": 226,
+        "server_ready_ms": 59,
+        "snapshots_ms": 1099,
+        "live_us": 11362,
+        "after_kib": 105536,
+        "client_time_wait": 3659,
+        "server_time_wait": 4002
+      }
+    ],
+    "median": {
+      "join_ms": 77,
+      "warm_kib": 110800,
+      "replay_ms": 52,
+      "pg_ready_ms": 158,
+      "pg_total_ms": 233,
+      "server_ready_ms": 58,
+      "snapshots_ms": 1099,
+      "live_us": 11362,
+      "after_kib": 105472,
+      "client_time_wait": 3679,
+      "server_time_wait": 4002
+    }
+  },
+  "updated": {
+    "rounds": [
+      {
+        "join_ms": 79,
+        "warm_kib": 105344,
+        "replay_ms": 46,
+        "pg_ready_ms": 153,
+        "pg_total_ms": 215,
+        "server_ready_ms": 57,
+        "snapshots_ms": 1064,
+        "live_us": 11488,
+        "after_kib": 105440,
+        "client_time_wait": 5,
+        "server_time_wait": 6002
+      },
+      {
+        "join_ms": 86,
+        "warm_kib": 105280,
+        "replay_ms": 50,
+        "pg_ready_ms": 152,
+        "pg_total_ms": 219,
+        "server_ready_ms": 63,
+        "snapshots_ms": 1082,
+        "live_us": 11478,
+        "after_kib": 105440,
+        "client_time_wait": 5,
+        "server_time_wait": 6002
+      },
+      {
+        "join_ms": 82,
+        "warm_kib": 105584,
+        "replay_ms": 52,
+        "pg_ready_ms": 155,
+        "pg_total_ms": 226,
+        "server_ready_ms": 56,
+        "snapshots_ms": 1150,
+        "live_us": 11963,
+        "after_kib": 105392,
+        "client_time_wait": 7,
+        "server_time_wait": 5200
+      }
+    ],
+    "median": {
+      "join_ms": 82,
+      "warm_kib": 105344,
+      "replay_ms": 50,
+      "pg_ready_ms": 153,
+      "pg_total_ms": 219,
+      "server_ready_ms": 57,
+      "snapshots_ms": 1082,
+      "live_us": 11488,
+      "after_kib": 105440,
+      "client_time_wait": 5,
+      "server_time_wait": 6002
+    }
+  },
+  "consecutive": {
+    "rounds": [
+      {
+        "join_ms": 79,
+        "warm_kib": 105392,
+        "replay_ms": 47,
+        "pg_ready_ms": 161,
+        "pg_total_ms": 225,
+        "server_ready_ms": 57,
+        "snapshots_ms": 1162,
+        "live_us": 11780,
+        "after_kib": 105408,
+        "client_time_wait": 5,
+        "server_time_wait": 6002
+      },
+      {
+        "join_ms": 82,
+        "warm_kib": 105424,
+        "replay_ms": 56,
+        "pg_ready_ms": 158,
+        "pg_total_ms": 225,
+        "server_ready_ms": 59,
+        "snapshots_ms": 1082,
+        "live_us": 10478,
+        "after_kib": 105520,
+        "client_time_wait": 5,
+        "server_time_wait": 6002
+      },
+      {
+        "join_ms": 80,
+        "warm_kib": 105360,
+        "replay_ms": 48,
+        "pg_ready_ms": 164,
+        "pg_total_ms": 231,
+        "server_ready_ms": 56,
+        "snapshots_ms": 1080,
+        "live_us": 14311,
+        "after_kib": 105440,
+        "client_time_wait": 5,
+        "server_time_wait": 6002
+      },
+      {
+        "join_ms": 80,
+        "warm_kib": 105024,
+        "replay_ms": 51,
+        "pg_ready_ms": 159,
+        "pg_total_ms": 229,
+        "server_ready_ms": 56,
+        "snapshots_ms": 1159,
+        "live_us": 10755,
+        "after_kib": 105120,
+        "client_time_wait": 6,
+        "server_time_wait": 6002
+      },
+      {
+        "join_ms": 85,
+        "warm_kib": 105312,
+        "replay_ms": 50,
+        "pg_ready_ms": 154,
+        "pg_total_ms": 227,
+        "server_ready_ms": 63,
+        "snapshots_ms": 1107,
+        "live_us": 11408,
+        "after_kib": 105520,
+        "client_time_wait": 6,
+        "server_time_wait": 6002
+      },
+      {
+        "join_ms": 90,
+        "warm_kib": 105392,
+        "replay_ms": 53,
+        "pg_ready_ms": 153,
+        "pg_total_ms": 219,
+        "server_ready_ms": 56,
+        "snapshots_ms": 1118,
+        "live_us": 10815,
+        "after_kib": 105440,
+        "client_time_wait": 7,
+        "server_time_wait": 6002
+      }
+    ],
+    "median": {
+      "join_ms": 81.0,
+      "warm_kib": 105376.0,
+      "replay_ms": 50.5,
+      "pg_ready_ms": 158.5,
+      "pg_total_ms": 226.0,
+      "server_ready_ms": 56.5,
+      "snapshots_ms": 1112.5,
+      "live_us": 11111.5,
+      "after_kib": 105440.0,
+      "client_time_wait": 5.5,
+      "server_time_wait": 6002.0
+    }
+  }
+}
