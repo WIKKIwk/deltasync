@@ -252,31 +252,16 @@ impl Snapshot {
         out.extend_from_slice(br#","rows":["#);
         let mut offsets = Vec::with_capacity(view.ids.len() + 1);
         let previous = cache.take();
-        let mut aligned = true;
-        for (i, id) in view.ids.iter().enumerate() {
-            let (stored_id, stored_row) = view.rows.get_index(i).unwrap();
-            aligned &= stored_id == id;
-            offsets.push(out.len());
-            let encoded = previous.as_ref().and_then(|old| {
-                let slot = old.position(view, id)?;
-                (!old.dirty.contains(&slot))
-                    .then(|| &old.text.as_bytes()[old.offsets[slot]..old.offsets[slot + 1] - 1])
-            });
-            if let Some(bytes) = encoded {
-                out.extend_from_slice(bytes);
-            } else {
-                // Baselines arrive in wire order. Walk their dense storage
-                // directly, but a keyed move or delete can change the
-                // logical order before the first snapshot is requested.
-                let row = if stored_id == id {
-                    stored_row
-                } else {
-                    &view.rows[id]
-                };
-                serde_json::to_writer(&mut out, row).unwrap();
-            }
-            out.push(b',');
-        }
+        let n = view.ids.len();
+        offsets.resize(n, 0);
+        let aligned = if previous.is_none()
+            && n >= 32_768
+            && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1)
+        {
+            Self::cold_rows(view, &mut out, &mut offsets)
+        } else {
+            Self::write_rows(view, 0, previous.as_ref(), &mut out, &mut offsets)
+        };
         drop(previous);
         let slots = (!aligned).then(|| {
             view.ids
@@ -300,6 +285,80 @@ impl Snapshot {
             layout: Vec::new(),
         });
         text
+    }
+
+    // Bound the extra working space to a single chunk. Each pair writes
+    // disjoint slots, then rebases the second chunk into the wire image.
+    fn cold_rows(view: &View, out: &mut Vec<u8>, offsets: &mut [usize]) -> bool {
+        // At most eight sequential worker launches, with one active at a time.
+        let chunk = offsets.len().div_ceil(16).max(4096);
+        let mut tail = Vec::new();
+        let mut aligned = true;
+        for (pair, slots) in offsets.chunks_mut(2 * chunk).enumerate() {
+            let start = pair * 2 * chunk;
+            if slots.len() <= chunk {
+                aligned &= Self::write_rows(view, start, None, out, slots);
+                break;
+            }
+            let (left, right) = slots.split_at_mut(chunk);
+            tail.clear();
+            let result = std::thread::scope(|scope| {
+                let worker = std::thread::Builder::new()
+                    .spawn_scoped(scope, || {
+                        Self::write_rows(view, start + chunk, None, &mut tail, right)
+                    })
+                    .ok()?;
+                let head = Self::write_rows(view, start, None, out, left);
+                let second = worker.join().unwrap();
+                Some(head && second)
+            });
+            if let Some(ordered) = result {
+                aligned &= ordered;
+                for offset in right {
+                    *offset += out.len();
+                }
+                out.extend_from_slice(&tail);
+            } else {
+                // No work was started if a worker could not be created.
+                aligned &= Self::write_rows(view, start, None, out, &mut offsets[start..]);
+                break;
+            }
+        }
+        aligned
+    }
+
+    fn write_rows(
+        view: &View,
+        start: usize,
+        previous: Option<&Self>,
+        out: &mut Vec<u8>,
+        offsets: &mut [usize],
+    ) -> bool {
+        let mut aligned = true;
+        for (index, offset) in offsets.iter_mut().enumerate() {
+            let i = start + index;
+            let id = &view.ids[i];
+            let (stored_id, stored_row) = view.rows.get_index(i).unwrap();
+            let in_order = stored_id == id;
+            aligned &= in_order;
+            *offset = out.len();
+            let encoded = previous.and_then(|old| {
+                let slot = old.position(view, id)?;
+                (!old.dirty.contains(&slot))
+                    .then(|| &old.text.as_bytes()[old.offsets[slot]..old.offsets[slot + 1] - 1])
+            });
+            if let Some(bytes) = encoded {
+                out.extend_from_slice(bytes);
+            } else {
+                // Baselines arrive in wire order. Walk their dense storage
+                // directly, but a keyed move or delete can change the
+                // logical order before the first snapshot is requested.
+                let row = if in_order { stored_row } else { &view.rows[id] };
+                serde_json::to_writer(&mut *out, row).unwrap();
+            }
+            out.push(b',');
+        }
+        aligned
     }
 
     // Copy only continuous runs of unchanged JSON. The dirty set is in
@@ -360,6 +419,32 @@ fn overwrite(dst: &mut str, src: &str) {
 mod tests {
     use crate::Feed;
     use serde_json::{Value, json};
+
+    #[test]
+    fn large_cold_image_and_edits_across_chunk_boundaries_match_serde() {
+        let mut rows: Vec<_> = (0..32_769)
+            .map(|i| json!({"id":i.to_string(), "s":"é"}))
+            .collect();
+        rows[16384]["extra"] = json!([null, "a\nb", 42]);
+        let feed = Feed::new(rows.clone()).unwrap();
+        let check = |rows: &[Value]| {
+            let frame = feed.sync(None);
+            let expected = format!(
+                r#"{{"cursor":{},"rows":{},"v":1}}"#,
+                serde_json::to_string(&frame.cursor).unwrap(),
+                serde_json::to_string(rows).unwrap()
+            );
+            assert!(frame.text.as_ref() == expected);
+        };
+        check(&rows);
+        for status in ["ab", "longer"] {
+            for i in [0, 4095, 4096, 8191, 8192, 16384, 32768] {
+                rows[i]["s"] = json!(status);
+            }
+            feed.publish(rows.clone()).unwrap();
+            check(&rows);
+        }
+    }
 
     #[test]
     fn exclusive_equal_width_edits_reuse_the_image_but_held_frames_are_immutable() {
