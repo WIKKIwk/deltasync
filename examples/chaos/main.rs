@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpSocket, TcpStream},
     time::timeout,
 };
 use tokio_tungstenite::{
@@ -67,6 +67,23 @@ async fn open(url: &str, hello: &str) -> Socket {
     let (mut socket, _) = connect_async(url).await.unwrap();
     socket.send(Message::text(hello.to_owned())).await.unwrap();
     socket
+}
+
+// Leave the full snapshot unread with a small TCP receive window. Peek
+// establishes that the feed already selected the pre-update snapshot.
+async fn stalled(url: &str, port: u16) -> Socket {
+    let tcp = TcpSocket::new_v4().unwrap();
+    tcp.set_recv_buffer_size(8192).unwrap();
+    let tcp = tcp.connect(([127, 0, 0, 1], port).into()).await.unwrap();
+    let (mut ws, _) = tokio_tungstenite::client_async(url, MaybeTlsStream::Plain(tcp))
+        .await
+        .unwrap();
+    ws.send(Message::text(r#"{"v":1}"#)).await.unwrap();
+    let MaybeTlsStream::Plain(tcp) = ws.get_ref() else {
+        unreachable!()
+    };
+    assert_eq!(tcp.peek(&mut [0]).await.unwrap(), 1);
+    ws
 }
 
 async fn read(ws: &mut Socket) -> String {
@@ -346,9 +363,11 @@ async fn run(dir: &Path, pool: PgPool) {
         .install_trigger(&pool, "public", "orders")
         .await
         .unwrap();
-    let url = format!("ws://127.0.0.1:{}/orders", request("start"));
+    let port = request("start").parse::<u16>().unwrap();
+    let url = format!("ws://127.0.0.1:{port}/orders");
     let mut cold = open(&url, r#"{"v":1}"#).await;
-    let mut view = View::snapshot(&read(&mut cold).await);
+    let baseline = read(&mut cold).await;
+    let mut view = View::snapshot(&baseline);
     drop(cold);
     verify(&pool, &view.rows).await;
     let start = Instant::now();
@@ -359,6 +378,7 @@ async fn run(dir: &Path, pool: PgPool) {
     );
 
     eprintln!("warm server_rss_kib={}", request("rss"));
+    let mut blocked = stalled(&url, port).await;
     // Leave 100 sockets unread while the other 1,900 consume live changes.
     let mut slow = sockets.split_off(CLIENTS - 100);
     let mut history = Vec::new();
@@ -369,6 +389,14 @@ async fn run(dir: &Path, pool: PgPool) {
     for ws in &mut slow {
         catch_up(ws, &history).await;
     }
+    assert!(
+        read(&mut blocked).await == baseline,
+        "stalled snapshot changed"
+    );
+    catch_up(&mut blocked, &history).await;
+    drop(blocked);
+    eprintln!("stalled snapshot bytes={} replay=ok", baseline.len());
+    drop(baseline);
     verify(&pool, &view.rows).await;
     eprintln!("paused readers 100/100 caught up, active 1900/1900 verified");
 
