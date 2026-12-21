@@ -1,6 +1,9 @@
 use super::{Error, PgSource};
 use crate::{Cursor, Feed, Frame, Retention};
-use sqlx::{PgPool, postgres::PgListener};
+use sqlx::{
+    Acquire, Connection, PgPool,
+    postgres::{PgListener, PgNotification},
+};
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use tokio::{
     sync::watch,
@@ -10,6 +13,37 @@ use tokio::{
 
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const BATCH_WINDOW: Duration = Duration::from_millis(10);
+
+// Tags determine grouping only. Never retain an XID or suppress a later
+// notification: even an identical hint may belong to a subsequent commit.
+fn tagged(payload: &str) -> Option<(u64, &str)> {
+    let (xid, hint) = payload.strip_prefix("ds2:")?.split_once(':')?;
+    let xid = xid.parse::<u64>().ok()?;
+    (xid != 0).then_some((xid, hint))
+}
+
+struct Batch {
+    kind: Option<super::id::Kind>,
+    ids: BTreeSet<String>,
+    bytes: usize,
+}
+
+impl Batch {
+    fn add(&mut self, hint: &str) {
+        // Once the batch cannot be represented safely, a single baseline
+        // read covers the entire group, including any subsequent hints.
+        if let Some(kind) = self.kind {
+            self.bytes += hint.len();
+            if self.bytes > 1024 * 1024
+                || !kind.collect(hint, &mut self.ids)
+                || self.ids.len() > 4096
+            {
+                self.kind = None;
+                self.ids.clear();
+            }
+        }
+    }
+}
 
 /// A failure retains the last valid snapshot but suspends live delivery.
 #[derive(Clone, Debug)]
@@ -82,26 +116,63 @@ impl PgSource {
     }
 
     async fn follow(&self, mut listener: PgListener, feed: &Feed) -> Result<(), Error> {
+        let mut pending: Option<PgNotification> = None;
         loop {
-            // NOTIFY payloads are hints only. Bound both time and count so
-            // continuous writes cannot postpone publication indefinitely.
-            let first = listener.try_recv().await?.ok_or(Error::Disconnected)?;
-            let mut ids = BTreeSet::new();
-            let mut keyed = self.order.as_ref().and_then(|o| o.kind);
-            keyed = keyed.filter(|kind| kind.collect(first.payload(), &mut ids));
-            let deadline = Instant::now() + BATCH_WINDOW;
-            for _ in 1..128 {
-                match timeout_at(deadline, listener.try_recv()).await {
-                    Err(_) => break,
-                    Ok(event) => {
-                        let event = event?.ok_or(Error::Disconnected)?;
-                        keyed = keyed.filter(|kind| kind.collect(event.payload(), &mut ids));
+            let first = match pending.take() {
+                Some(next) => next,
+                None => listener.try_recv().await?.ok_or(Error::Disconnected)?,
+            };
+            let mut batch = Batch {
+                kind: self.order.as_ref().and_then(|o| o.kind),
+                ids: BTreeSet::new(),
+                bytes: 0,
+            };
+            if let Some((xid, hint)) = tagged(first.payload()) {
+                batch.add(hint);
+                // PostgreSQL delivers a committed transaction's NOTIFYs in
+                // order. A protocol Sync on the same connection buffers its
+                // remaining messages in SQLx before ReadyForQuery. No timer
+                // or extra SELECT is needed, even above the old 128 cap.
+                timeout(READ_TIMEOUT, async {
+                    listener.acquire().await?.ping().await
+                })
+                .await
+                .map_err(|_| Error::Timeout)??;
+                while let Some(next) = listener.next_buffered() {
+                    match tagged(next.payload()) {
+                        Some((id, hint))
+                            if id == xid && next.process_id() == first.process_id() =>
+                        {
+                            batch.add(hint);
+                        }
+                        _ => {
+                            pending = Some(next);
+                            break;
+                        }
                     }
+                }
+            } else {
+                // Preserve the bounded batching behavior for v1 and custom
+                // publishers. Never consume the start of a tagged group.
+                batch.add(first.payload());
+                let deadline = Instant::now() + BATCH_WINDOW;
+                for _ in 1..128 {
+                    let Ok(event) = timeout_at(deadline, listener.try_recv()).await else {
+                        break;
+                    };
+                    let next = event?.ok_or(Error::Disconnected)?;
+                    if tagged(next.payload()).is_some() {
+                        pending = Some(next);
+                        break;
+                    }
+                    batch.add(next.payload());
                 }
             }
             timeout(READ_TIMEOUT, async {
-                if let Some(order) = self.order.as_ref().filter(|_| keyed.is_some()) {
-                    order.refresh(self, &mut listener, feed, &mut ids).await
+                if let Some(order) = self.order.as_ref().filter(|_| batch.kind.is_some()) {
+                    order
+                        .refresh(self, &mut listener, feed, &mut batch.ids)
+                        .await
                 } else {
                     feed.publish(self.load(&mut listener).await?)?;
                     Ok::<_, Error>(())
@@ -195,6 +266,38 @@ impl PgFeed {
 mod tests {
     use super::*;
     use sqlx::postgres::PgPoolOptions;
+
+    #[test]
+    fn tags_preserve_quoted_keys_and_reject_malformed_ids() {
+        assert_eq!(tagged(r#"ds2:42:"a:b""#), Some((42, r#""a:b""#)));
+        assert_eq!(tagged("ds2:42:"), Some((42, "")));
+        for hint in ["ds2:0:", "ds2:-1:5", "ds2:1", "42", r#""ds2:1:2""#] {
+            assert!(tagged(hint).is_none());
+        }
+    }
+
+    #[test]
+    fn broad_and_overflow_hints_force_one_complete_refresh() {
+        for overflow in [false, true] {
+            let mut batch = Batch {
+                kind: Some(super::super::id::Kind::Integer),
+                ids: BTreeSet::new(),
+                bytes: 0,
+            };
+            if overflow {
+                for i in 1..=4096 {
+                    batch.add(&i.to_string());
+                }
+                assert_eq!(batch.ids.len(), 4096);
+                batch.add("4097");
+            } else {
+                batch.add("1");
+                batch.add("");
+            }
+            batch.add("2");
+            assert!(batch.kind.is_none() && batch.ids.is_empty());
+        }
+    }
 
     #[tokio::test]
     async fn failed_bootstrap_does_not_publish_an_empty_view() {

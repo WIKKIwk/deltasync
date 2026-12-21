@@ -87,19 +87,38 @@ impl PgSource {
         &self,
         writer: impl Executor<'e, Database = Postgres>,
     ) -> Result<(), Error> {
-        self.signal(writer, "").await
+        self.signal(writer, None).await
     }
 
     async fn signal<'e>(
         &self,
         writer: impl Executor<'e, Database = Postgres>,
-        payload: &str,
+        id: Option<String>,
     ) -> Result<(), Error> {
-        sqlx::query("SELECT pg_notify($1, $2)")
+        // Format both writers in PostgreSQL so that pg_notify folds equal
+        // (channel, payload) pairs within the transaction, including integers.
+        if self.order.is_some() {
+            sqlx::query(
+                "SELECT pg_catalog.pg_notify($1, CASE
+                   WHEN pg_catalog.octet_length(tag || hint) < 8000 THEN tag || hint
+                   ELSE tag END
+                 ) FROM (SELECT 'ds2:' || pg_catalog.pg_current_xact_id()::text || ':' AS tag,
+                         pg_catalog.to_json($2::text)::text AS hint) AS ds",
+            )
             .bind(&self.channel)
-            .bind(payload)
+            .bind(id.filter(|s| !s.contains('\0') && s.len() < 8000))
             .execute(writer)
             .await?;
+        } else {
+            let payload = id
+                .map(|id| Value::String(id).to_string())
+                .unwrap_or_default();
+            sqlx::query("SELECT pg_catalog.pg_notify($1, $2)")
+                .bind(&self.channel)
+                .bind(if payload.len() < 8000 { &payload } else { "" })
+                .execute(writer)
+                .await?;
+        }
         Ok(())
     }
 

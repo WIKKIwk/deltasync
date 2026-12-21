@@ -49,10 +49,7 @@ impl PgSource {
         writer: impl Executor<'e, Database = Postgres>,
         id: impl std::fmt::Display,
     ) -> Result<(), Error> {
-        let payload = json!(id.to_string()).to_string();
-        // A long or heavily escaped ID must not abort the caller's write.
-        self.signal(writer, if payload.len() >= 8000 { "" } else { &payload })
-            .await
+        self.signal(writer, Some(id.to_string())).await
     }
 }
 

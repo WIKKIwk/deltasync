@@ -23,36 +23,37 @@ impl PgSource {
             // Reuse the statement trigger name on upgrade. A leftover broad
             // notification would defeat every keyed refresh.
             return Ok(format!(
-                r#"CREATE OR REPLACE FUNCTION {schema}.deltasync_key_v1()
+                r#"CREATE OR REPLACE FUNCTION {schema}.deltasync_key_v2()
 RETURNS trigger LANGUAGE plpgsql AS $ds$
 DECLARE
+  tag text := 'ds2:' || pg_catalog.pg_current_xact_id()::text || ':';
   payload text;
 BEGIN
   IF TG_OP = 'TRUNCATE' THEN
     payload := '';
   ELSIF TG_OP = 'DELETE' THEN
-    payload := pg_catalog.to_json(OLD.id)::text;
+    payload := pg_catalog.to_json(OLD.id::text)::text;
   ELSIF TG_OP = 'INSERT' THEN
-    payload := pg_catalog.to_json(NEW.id)::text;
+    payload := pg_catalog.to_json(NEW.id::text)::text;
   ELSIF OLD.id::text COLLATE "C" IS DISTINCT FROM NEW.id::text COLLATE "C" THEN
-    payload := pg_catalog.json_build_array(OLD.id, NEW.id)::text;
+    payload := pg_catalog.json_build_array(OLD.id::text, NEW.id::text)::text;
   ELSE
-    payload := pg_catalog.to_json(NEW.id)::text;
+    payload := pg_catalog.to_json(NEW.id::text)::text;
   END IF;
   -- NOTIFY must stay under 8000 bytes, including JSON escapes.
-  IF pg_catalog.octet_length(payload) >= 8000 THEN
+  IF pg_catalog.octet_length(tag || payload) >= 8000 THEN
     payload := '';
   END IF;
-  PERFORM pg_catalog.pg_notify(TG_ARGV[0], COALESCE(payload, ''));
+  PERFORM pg_catalog.pg_notify(TG_ARGV[0], tag || COALESCE(payload, ''));
   RETURN NULL;
 END;
 $ds$;
 CREATE OR REPLACE TRIGGER deltasync_{suffix}
 AFTER TRUNCATE ON {schema}.{table}
-FOR EACH STATEMENT EXECUTE FUNCTION {schema}.deltasync_key_v1('{channel}');
+FOR EACH STATEMENT EXECUTE FUNCTION {schema}.deltasync_key_v2('{channel}');
 CREATE OR REPLACE TRIGGER deltasync_row_{suffix}
 AFTER INSERT OR UPDATE OR DELETE ON {schema}.{table}
-FOR EACH ROW EXECUTE FUNCTION {schema}.deltasync_key_v1('{channel}');"#
+FOR EACH ROW EXECUTE FUNCTION {schema}.deltasync_key_v2('{channel}');"#
             ));
         }
         Ok(format!(

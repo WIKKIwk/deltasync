@@ -8,6 +8,17 @@ use sqlx::{
 use std::time::Duration;
 use tokio::time::timeout;
 
+fn keyed_hint(payload: &str) -> (u64, &str) {
+    let (tag, hint) = payload
+        .strip_prefix("ds2:")
+        .unwrap()
+        .split_once(':')
+        .unwrap();
+    let id = tag.parse::<u64>().unwrap();
+    assert_ne!(id, 0);
+    (id, hint)
+}
+
 async fn database() -> PgPool {
     let url = std::env::var("DELTASYNC_TEST_DATABASE_URL")
         .expect("set a dedicated DELTASYNC_TEST_DATABASE_URL");
@@ -402,27 +413,30 @@ async fn keyed_trigger_tracks_primary_key_changes_deletes_and_truncate_over_webs
     for (sql, key, expected) in [
         (
             "INSERT INTO queue VALUES (10,1,'queued')",
-            json!(10),
+            json!("10"),
             json!(["10"]),
         ),
         (
             "INSERT INTO queue VALUES (2,1,'queued')",
-            json!(2),
+            json!("2"),
             json!(["2", "10"]),
         ),
         (
             "UPDATE queue SET id=3, priority=0 WHERE id=10",
-            json!([10, 3]),
+            json!(["10", "3"]),
             json!(["3", "2"]),
         ),
-        ("DELETE FROM queue WHERE id=3", json!(3), json!(["2"])),
+        ("DELETE FROM queue WHERE id=3", json!("3"), json!(["2"])),
     ] {
         sqlx::query(&write(sql)).execute(&pool).await.unwrap();
         let event = timeout(Duration::from_secs(3), monitor.recv())
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(serde_json::from_str::<Value>(event.payload()).unwrap(), key);
+        assert_eq!(
+            serde_json::from_str::<Value>(keyed_hint(event.payload()).1).unwrap(),
+            key
+        );
         let frame = read(&mut ws).await;
         assert_eq!(frame["changes"][0]["order"], expected);
         assert_eq!(
@@ -624,7 +638,7 @@ async fn keyed_trigger_preserves_uuid_and_escaped_text_renames_to_websocket() {
                 .unwrap()
                 .unwrap();
             assert_eq!(
-                serde_json::from_str::<Value>(event.payload()).unwrap(),
+                serde_json::from_str::<Value>(keyed_hint(event.payload()).1).unwrap(),
                 json!(id)
             );
             let frame = read(&mut ws).await;
@@ -641,7 +655,7 @@ async fn keyed_trigger_preserves_uuid_and_escaped_text_renames_to_websocket() {
             .unwrap()
             .unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(event.payload()).unwrap(),
+            serde_json::from_str::<Value>(keyed_hint(event.payload()).1).unwrap(),
             json!([old, replacement])
         );
         let frame = read(&mut ws).await;
@@ -661,7 +675,7 @@ async fn keyed_trigger_preserves_uuid_and_escaped_text_renames_to_websocket() {
             .unwrap()
             .unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(event.payload()).unwrap(),
+            serde_json::from_str::<Value>(keyed_hint(event.payload()).1).unwrap(),
             json!(second)
         );
         assert_eq!(read(&mut ws).await["changes"][0]["remove"], json!([second]));
@@ -722,10 +736,134 @@ async fn oversized_escaped_id_requests_a_snapshot_without_aborting_the_write() {
             .await
             .unwrap()
             .unwrap();
-        assert!(event.payload().is_empty());
+        assert!(keyed_hint(event.payload()).1.is_empty());
     }
     drop(feed);
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn transaction_groups_trigger_and_writer_beyond_the_old_batch_boundary() {
+    let pool = database().await;
+    let name = format!("tx_{}", rand::random::<u64>());
+    sqlx::raw_sql(&format!(
+        "CREATE SCHEMA {name}; CREATE TABLE {name}.items(id bigint PRIMARY KEY, n integer);
+         INSERT INTO {name}.items SELECT i,0 FROM generate_series(1,301) i"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let src =
+        PgSource::keyed(&name, &format!("SELECT id,n FROM {name}.items"), "id", None).unwrap();
+    src.install_trigger(&pool, &name, "items").await.unwrap();
+    let mut observer = PgListener::connect_with(&pool).await.unwrap();
+    observer.listen(&name).await.unwrap();
+    let feed = src.start(&pool).await.unwrap();
+    let mut changes = feed.subscribe();
+    let mut cursor = feed.sync(None).cursor;
+    let mut previous = 0;
+    for n in 1..=2 {
+        let mut tx = pool.begin().await.unwrap();
+        let xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_ne!(xid.parse::<u64>().unwrap(), previous);
+        sqlx::query(&format!("UPDATE {name}.items SET n=$1 WHERE id <= 300"))
+            .bind(n)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        // Both a repeated application hint and a second trigger firing.
+        src.notify_id(&mut *tx, 1).await.unwrap();
+        src.notify_id(&mut *tx, 2).await.unwrap();
+        sqlx::query(&format!("UPDATE {name}.items SET n=n WHERE id=2"))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::raw_sql(&format!(
+            "SAVEPOINT sp; UPDATE {name}.items SET n=5 WHERE id=301; ROLLBACK TO sp"
+        ))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        assert!(!changes.has_changed().unwrap());
+        tx.commit().await.unwrap();
+        timeout(Duration::from_secs(4), changes.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        let frame = feed.sync(Some(cursor));
+        let delta: Value = serde_json::from_str(&frame.text).unwrap();
+        assert_eq!(delta["changes"].as_array().unwrap().len(), 1);
+        let set = delta["changes"][0]["set"].as_object().unwrap();
+        assert_eq!(set.len(), 300);
+        for i in 1..=300 {
+            assert_eq!(set[&i.to_string()]["n"], n);
+        }
+        cursor = frame.cursor;
+        previous = xid.parse().unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 1..=300 {
+            let event = timeout(Duration::from_secs(3), observer.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let (tag, hint) = keyed_hint(event.payload());
+            assert_eq!(tag, previous);
+            assert!(seen.insert(serde_json::from_str::<String>(hint).unwrap()));
+        }
+        assert!(!seen.contains("301"));
+        assert!(
+            timeout(Duration::from_millis(50), observer.recv())
+                .await
+                .is_err()
+        );
+    }
+    // Rollback must emit no hint. Switch back to a legacy manual writer
+    // without restarting the listener, followed immediately by a v2 writer.
+    sqlx::raw_sql(&format!(
+        "BEGIN; UPDATE {name}.items SET n=99 WHERE id=301; ROLLBACK"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        timeout(Duration::from_millis(50), observer.recv())
+            .await
+            .is_err()
+    );
+    sqlx::raw_sql(&format!(
+        "ALTER TABLE {name}.items DISABLE TRIGGER USER;
+        UPDATE {name}.items SET n=3 WHERE id=301; SELECT pg_notify('{name}', '301')"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(&format!("UPDATE {name}.items SET n=4 WHERE id=1"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    src.notify_id(&mut *tx, 1).await.unwrap();
+    tx.commit().await.unwrap();
+    let expected = json!(src.load(&pool).await.unwrap());
+    timeout(Duration::from_secs(4), async {
+        loop {
+            changes.changed().await.unwrap();
+            if serde_json::from_str::<Value>(&feed.sync(None).text).unwrap()["rows"] == expected {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    drop(feed);
+    sqlx::query(&format!("DROP SCHEMA {name} CASCADE"))
         .execute(&pool)
         .await
         .unwrap();
