@@ -11,6 +11,7 @@ axum = ["dep:axum"]
 postgres = ["dep:sqlx", "dep:thiserror", "tokio/rt"]
 
 [dependencies]
+indexmap = "2"
 sqlx = { version = "0.8.6", optional = true, default-features = false, features = ["runtime-tokio", "postgres", "json", "uuid", "tls-rustls-ring"] }
 thiserror = { version = "2", optional = true }
 axum = { version = "0.8", features = ["ws"], optional = true }

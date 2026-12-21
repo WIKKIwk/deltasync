@@ -10,13 +10,14 @@ mod socket;
 #[cfg(feature = "axum")]
 pub use socket::websocket_upgrade;
 
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{
     Value, json,
     value::{RawValue, to_raw_value},
 };
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::VecDeque,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -63,13 +64,13 @@ impl std::error::Error for InvalidRow {}
 #[derive(PartialEq)]
 struct View {
     ids: Vec<String>,
-    rows: BTreeMap<String, Value>,
+    rows: IndexMap<String, Value>,
 }
 
 impl View {
     fn build(input: Vec<Value>) -> Result<Self, InvalidRow> {
         let mut ids = Vec::with_capacity(input.len());
-        let mut rows = BTreeMap::new();
+        let mut rows = IndexMap::with_capacity(input.len());
         for (i, row) in input.into_iter().enumerate() {
             let id = row
                 .get("id")

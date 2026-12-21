@@ -294,7 +294,7 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
             let mut order = self.merged_ids(view, &patch, &removed);
             if let Some(limit) = self.limit {
                 for id in order.drain(limit.min(order.len())..) {
-                    patch.rows.remove(&id);
+                    patch.rows.swap_remove(&id);
                     if view.rows.contains_key(&id) {
                         removed.insert(id);
                     }
@@ -306,7 +306,7 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
         if !removed.is_empty() {
             change["remove"] = json!(removed);
             for id in removed {
-                view.rows.remove(&id);
+                view.rows.swap_remove(&id);
             }
         }
         for (id, row) in patch.rows {
@@ -373,6 +373,36 @@ mod tests {
                 .is_err()
         );
         assert_eq!(feed.sync(None).cursor, before.cursor);
+    }
+
+    #[test]
+    fn cold_snapshot_uses_logical_order_after_early_move_delete_and_insert() {
+        let mut order = order();
+        order.limit = None;
+        let feed = Feed::new(
+            (1..=4)
+                .map(|n| json!({"id":n.to_string(),"priority":n}))
+                .collect(),
+        )
+        .unwrap();
+        let ids = ["1", "3", "5"].map(str::to_owned).into_iter().collect();
+        order
+            .apply(&feed, &ids, vec![row(3, 0), row(5, 3)])
+            .unwrap();
+        let snapshot =
+            || serde_json::from_str::<Value>(&feed.sync(None).text).unwrap()["rows"].clone();
+        let mut expected = json!([
+            {"id":"3","priority":0},{"id":"2","priority":2},
+            {"id":"5","priority":3},{"id":"4","priority":4}
+        ]);
+        assert_eq!(snapshot(), expected);
+        let mut edit = row(5, 3);
+        edit["status"] = json!("ok");
+        order
+            .apply(&feed, &BTreeSet::from(["5".into()]), vec![edit])
+            .unwrap();
+        expected[2]["status"] = json!("ok");
+        assert_eq!(snapshot(), expected);
     }
 
     #[test]

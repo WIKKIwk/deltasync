@@ -217,6 +217,7 @@ dependencies = [
  "futures-util",
  "hyper",
  "hyper-util",
+ "indexmap",
  "rand 0.9.4",
  "serde",
  "serde_json",

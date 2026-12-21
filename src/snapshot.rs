@@ -74,7 +74,14 @@ impl Snapshot {
                     if let Some(bytes) = encoded {
                         out.extend_from_slice(bytes);
                     } else {
-                        serde_json::to_writer(&mut out, &view.rows[id]).unwrap();
+                        // Baselines arrive in wire order. Walk their dense storage
+                        // directly, but a keyed move or delete can change the
+                        // logical order before the first snapshot is requested.
+                        let row = match view.rows.get_index(i) {
+                            Some((key, row)) if key == id => row,
+                            _ => &view.rows[id],
+                        };
+                        serde_json::to_writer(&mut out, row).unwrap();
                     }
                     out.push(b',');
                     slots.insert(id.clone(), i);
