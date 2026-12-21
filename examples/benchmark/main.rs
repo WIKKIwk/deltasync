@@ -3,6 +3,7 @@ mod history;
 mod memory;
 mod metrics;
 mod snapshot;
+mod soak;
 mod windows;
 use axum::Router;
 use deltasync::postgres::PgSource;
@@ -40,7 +41,7 @@ async fn flat(pool: &PgPool) -> PgSource {
     PgSource::keyed("bench_changes", SELECT, "priority", None).unwrap()
 }
 
-async fn serve(mode: Option<history::Mode>) {
+async fn serve(mode: Option<history::Mode>, addr: &str) {
     let pool = pool().await;
     let source = if let Some(mode) = mode {
         history::setup(&pool, mode).await
@@ -64,10 +65,11 @@ async fn serve(mode: Option<history::Mode>) {
     } else {
         app
     };
-    let listener = TcpListener::bind(ADDR).await.unwrap();
+    let listener = TcpListener::bind(addr).await.unwrap();
     println!(
-        "BENCH_READY load_ms={}",
-        start.elapsed().as_secs_f64() * 1000.
+        "BENCH_READY load_ms={} port={}",
+        start.elapsed().as_secs_f64() * 1000.,
+        listener.local_addr().unwrap().port()
     );
     axum::serve(listener, app).await.unwrap();
 }
@@ -281,11 +283,14 @@ impl Driver {
     }
 }
 
-async fn run(mode: Option<history::Mode>) {
+async fn run(mode: Option<history::Mode>, soak: Option<(u16, usize)>) {
     let grouped = mode.is_some();
     let db = pool().await;
     let resources = Resources::new();
-    let url = format!("ws://{ADDR}/orders");
+    let url = match soak {
+        Some((port, _)) => format!("ws://127.0.0.1:{port}/orders"),
+        None => format!("ws://{ADDR}/orders"),
+    };
     // Read and verify a real cold snapshot before sharing its resume cursor.
     let start = Instant::now();
     let (mut cold, _) = connect_async(url.as_str()).await.unwrap();
@@ -392,6 +397,10 @@ async fn run(mode: Option<history::Mode>) {
             None
         },
     };
+    if let Some((_, seconds)) = soak {
+        soak::run(&mut driver, seconds, &url, &cursor, startup).await;
+        return;
+    }
     if let Some(mode) = mode {
         let _ = driver.measure(Edit::History(mode), 2, 0).await;
         let history = driver.measure(Edit::History(mode), 10, 2).await;
@@ -435,8 +444,20 @@ async fn main() {
         Some("windows-clients") => timeout(Duration::from_secs(60), windows::run())
             .await
             .expect("window benchmark exceeded 60s"),
-        Some("serve") => serve(mode).await,
-        Some("clients") => timeout(Duration::from_secs(60), run(mode))
+        Some("serve") => serve(mode, ADDR).await,
+        Some("soak-serve") => serve(None, "127.0.0.1:0").await,
+        Some("soak") => {
+            let port = std::env::args().nth(2).unwrap().parse().unwrap();
+            let seconds: usize = std::env::args().nth(3).unwrap().parse().unwrap();
+            assert!((5..=86400).contains(&seconds) && seconds.is_multiple_of(5));
+            timeout(
+                Duration::from_secs(seconds as u64 + 90),
+                run(None, Some((port, seconds))),
+            )
+            .await
+            .expect("soak timed out");
+        }
+        Some("clients") => timeout(Duration::from_secs(60), run(mode, None))
             .await
             .expect("load test exceeded 60s"),
         _ => panic!("expected serve, clients, windows-serve or windows-clients"),
