@@ -63,8 +63,39 @@ pub fn sequence_edit(before: &[String], after: &[String]) -> Option<Value> {
             ops.push(json!([1, &after[start..cursor]]));
         }
     }
+    compact_edit(before.len(), fingerprint(before), after, ops)
+}
+
+/// The keyed adapter has already proved membership and uniqueness. A single
+/// rank change only rotates the affected interval. Copy runs always refer to
+/// the untouched baseline, including the runs before and after this interval.
+#[cfg(feature = "postgres")]
+pub(crate) fn move_one(ids: &mut [String], from: usize, to: usize) -> Option<Value> {
+    debug_assert_ne!(from, to);
+    let base = fingerprint(ids);
+    let runs = if from < to {
+        ids[from..=to].rotate_left(1);
+        [0..from, from + 1..to + 1, from..from + 1, to + 1..ids.len()]
+    } else {
+        ids[to..=from].rotate_right(1);
+        [0..to, from..from + 1, to..from, from + 1..ids.len()]
+    };
+    let ops = runs
+        .into_iter()
+        .filter(|r| !r.is_empty())
+        .map(|r| json!([0, r.start, r.len()]))
+        .collect();
+    compact_edit(ids.len(), base, ids, ops)
+}
+
+fn compact_edit(
+    base_len: usize,
+    base_hash: String,
+    after: &[String],
+    ops: Vec<Value>,
+) -> Option<Value> {
     let edit = json!({
-        "base_len": before.len(), "base_hash": fingerprint(before),
+        "base_len": base_len, "base_hash": base_hash,
         "len": after.len(), "hash": fingerprint(after), "ops": ops,
     });
     let edit_len = serde_json::to_vec(&edit)
@@ -125,6 +156,33 @@ mod tests {
         assert_eq!(edit["len"], after.len());
         assert_eq!(edit["hash"], fingerprint(&after));
         after
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn known_moves_match_generic_wire_format_and_keep_all_id_allocations() {
+        for size in [2, 11, 45] {
+            let mut before = ids(size);
+            before[0] = "quote-\"💚".into();
+            for from in 0..size {
+                for to in 0..size {
+                    if from == to {
+                        continue;
+                    }
+                    let mut expected = before.clone();
+                    let id = expected.remove(from);
+                    expected.insert(to, id);
+                    let mut actual = before.clone();
+                    let mut pointers = actual.iter().map(|id| id.as_ptr()).collect::<Vec<_>>();
+                    let moved = pointers.remove(from);
+                    pointers.insert(to, moved);
+                    let edit = move_one(&mut actual, from, to);
+                    assert_eq!(actual, expected);
+                    assert!(actual.iter().map(|id| id.as_ptr()).eq(pointers));
+                    assert_eq!(edit, sequence_edit(&before, &expected));
+                }
+            }
+        }
     }
 
     #[test]

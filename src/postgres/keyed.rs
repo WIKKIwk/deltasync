@@ -223,14 +223,32 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
         Ok(rows)
     }
 
+    fn locate(&self, view: &View, row: &Value) -> usize {
+        let key = self.sort_key(row);
+        view.ids
+            .partition_point(|id| self.sort_key(&view.rows[id]) < key)
+    }
+
+    // The cached row is still present when finding the insertion point.
+    // A forward move loses one predecessor when the old row is removed.
+    fn move_existing(&self, view: &mut View, row: &Value, change: &mut Value) {
+        let id = row["id"].as_str().unwrap();
+        let from = self.locate(view, &view.rows[id]);
+        let insertion = self.locate(view, row);
+        let to = insertion - usize::from(insertion > from);
+        if from != to {
+            if let Some(edit) = crate::sequence::move_one(&mut view.ids, from, to) {
+                change["edit"] = edit;
+            } else {
+                change["order"] = json!(view.ids);
+            }
+        }
+    }
+
     // Locate old and new positions in the still-sorted baseline. Only the
     // changed ranks are sorted. Consecutive untouched IDs stay in order.
     fn merged_ids(&self, view: &View, patch: &View, removed: &BTreeSet<String>) -> Vec<String> {
-        let locate = |row: &Value| {
-            let key = self.sort_key(row);
-            view.ids
-                .partition_point(|id| self.sort_key(&view.rows[id]) < key)
-        };
+        let locate = |row: &Value| self.locate(view, row);
         let mut deletes = Vec::new();
         for id in removed {
             deletes.push(locate(&view.rows[id]));
@@ -285,7 +303,15 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
 
         // Ordinary field edits never walk or clone the unaffected cache.
         let rank = &self.column;
-        if !removed.is_empty()
+        if removed.is_empty()
+            && patch.rows.len() == 1
+            && let Some((id, row)) = patch.rows.first()
+            && let Some(old) = view.rows.get(id)
+        {
+            if old[rank] != row[rank] {
+                self.move_existing(view, row, &mut change);
+            }
+        } else if !removed.is_empty()
             || patch
                 .rows
                 .iter()
@@ -464,6 +490,39 @@ mod tests {
             (edge.rank, edge.id, edge.affected),
             (0, "10".to_string(), 2)
         );
+    }
+
+    #[test]
+    fn single_rank_moves_follow_ties_and_keep_same_position_edits_quiet_on_order() {
+        let mut order = order();
+        order.limit = None;
+        let feed = Feed::new(
+            (1..=100)
+                .map(|n| json!({"id":n.to_string(),"priority":n*10}))
+                .collect(),
+        )
+        .unwrap();
+        let mut cursor = feed.sync(None).cursor;
+        let ids = BTreeSet::from(["33".to_owned()]);
+        for (rank, index, moved) in [
+            (340, 32, false),
+            (500, 48, true),
+            (10, 1, true),
+            (2000, 99, true),
+            (-1, 0, true),
+        ] {
+            order.apply(&feed, &ids, vec![row(33, rank)]).unwrap();
+            let delta = feed.sync(Some(cursor));
+            let data: Value = serde_json::from_str(&delta.text).unwrap();
+            let change = &data["changes"][0];
+            assert_eq!(change["set"]["33"]["priority"], rank);
+            assert_eq!(change.get("edit").is_some(), moved);
+            assert!(change.get("order").is_none());
+            let snapshot: Value = serde_json::from_str(&feed.sync(None).text).unwrap();
+            assert_eq!(snapshot["rows"][index]["id"], "33");
+            assert_eq!(snapshot["rows"][index]["priority"], rank);
+            cursor = delta.cursor;
+        }
     }
 
     #[test]
