@@ -337,6 +337,8 @@ tests deliberately disconnect their own listeners.
 The [wire fixture](dart/test/frames.jsonl) comes from [the Rust producer](examples/frames.rs).
 To regenerate after protocol changes, run `cargo run --quiet --example frames > dart/test/frames.jsonl` at the root, then rerun Dart tests. Epochs are randomized.
 
+Run `python3 examples/chaos/run.py` on a dedicated test machine to check recovery with 100,000 rows and 2,000 sockets. The [chaos test report](docs/chaos.md) covers prerequisites, automatic cleanup, a damaged Dart cache and the 4.98 GiB server RSS observed after a full restart.
+
 The [short benchmark](docs/benchmark.md) measures a 100,000-row feed with 2,000 simultaneous WebSocket clients resuming from a cached snapshot. The report includes CPU, memory, SQL, payload bytes and delivery percentiles.
 
 This preview has no shared history across processes, client-defined pagination, offline write queue or optimistic ACK tracking. Its throughput and reliability under production load have not been established.
