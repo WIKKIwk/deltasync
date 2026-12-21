@@ -20,9 +20,9 @@ The Rust and Dart snippets pin the same tested Git revision. Update both pins to
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "1caebbb6b8c490df18bff2b3df10a5597886473e" }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "4e61e8c995aecfb3903e42b77ee5c94ca0f2de5b" }
 axum = "0.8"
-serde_json = "1"
+serde_json = "1.0.157"
 ```
 
 ```rust
@@ -102,10 +102,10 @@ Enable `postgres` to use an existing SQLx 0.8 pool. The default build skips SQLx
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "1caebbb6b8c490df18bff2b3df10a5597886473e", features = ["postgres"] }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "4e61e8c995aecfb3903e42b77ee5c94ca0f2de5b", features = ["postgres"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio"] }
 axum = "0.8"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.53.4", features = ["macros", "rt-multi-thread"] }
 ```
 
 For incremental updates, give `PgSource::keyed` a query, the sort column and a window size. Mount the route behind your authorization middleware.
@@ -293,7 +293,7 @@ dependencies:
   deltasync:
     git:
       url: https://github.com/WIKKIwk/deltasync.git
-      ref: 1caebbb6b8c490df18bff2b3df10a5597886473e
+      ref: 4e61e8c995aecfb3903e42b77ee5c94ca0f2de5b
       path: dart
 ```
 

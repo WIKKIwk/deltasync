@@ -1,13 +1,10 @@
 # DeltaSync 0.2 security review
 
-Reviewed 2026-12-21 against `285b4f7`. The additional tests are in
-`acd02a9`, `495eaa3` and `9b9fa6e`. Runtime code and dependency pins
-are unchanged.
-
-**Release recommendation — hold production sign-off.** The documented
-isolation and cleanup controls passed their tests. Three packages in the
-resolved Rust graph have published security notices. Resolve the package
-versions and verify host controls in each deployment before sign-off.
+The initial review on 2026-12-21 covered `285b4f7` with tests added in
+`acd02a9`, `495eaa3` and `9b9fa6e`. The dependency update through
+`4e61e8c` addresses all five notices in the table below. The updated
+lockfile passed the verification suite again. Production sign-off still
+requires verification of the host controls in each deployment.
 This is a defensive review of the library, its tests and pinned packages.
 It does not certify a deployed service or include penetration testing.
 
@@ -17,15 +14,17 @@ On macOS arm64, `cargo tree --locked --all-features --edges normal`
 included these packages. The comparison uses published version ranges.
 A match does not establish that the application uses the affected API.
 
-| Package | Locked | First fixed version covering the listed notices on this line | Evidence |
+| Package | At review | Updated minimum and lockfile | Evidence |
 |---|---:|---:|---|
 | serde_json | 1.0.149 | 1.0.157 | Direct dependency. [0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html), [0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html), [0659](https://rustsec.org/advisories/RUSTSEC-2026-0659.html) |
-| tokio | 1.52.3 | 1.53.3 | Direct dependency. [0386](https://rustsec.org/advisories/RUSTSEC-2026-0386.html) |
-| url | 2.5.8 | 2.5.9 | Via sqlx-core with PostgreSQL enabled. [0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html) |
+| tokio | 1.52.3 | 1.53.4 | Direct dependency. [0386](https://rustsec.org/advisories/RUSTSEC-2026-0386.html) |
+| url | 2.5.8 | 2.5.9 | Shared with sqlx-core when PostgreSQL is enabled. [0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html) |
 
-Prioritize the JSON dependency because serialization and parsing are central
-to the protocol. Review compatible minimums alongside the lockfile. A Rust
-library consumer resolves its own graph. Repeat the checks for the consuming
+The manifest enforces the minimums for consumers. The optional `url`
+constraint is active only with `postgres`. Its required dependency
+`form_urlencoded` moved from 1.2.2 to 1.2.3. An offline consumer check
+starting with the prior lockfile met all three minimums with
+PostgreSQL enabled. The default graph omitted `url`. Recheck the consuming
 application's lockfile, enabled features and target platform.
 
 The local comparison used the public OSV [crates.io](https://osv-vulnerabilities.storage.googleapis.com/crates.io/all.zip)
