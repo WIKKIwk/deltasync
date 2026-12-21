@@ -135,6 +135,76 @@ void main() {
     expect((await next(b)).rows.first['value'], 42);
     expect(count, 2);
   });
+  test('denial clears only the restored window in the selected grant scope',
+      () async {
+    final store = Store();
+    DeltaWindows open(Peer peer, String scope, String ticket) =>
+        DeltaWindows(url.replace(queryParameters: {'ticket': ticket}),
+            cache: ViewCache(store, scope: scope),
+            connect: (_) => peer.pipe.foreign);
+
+    // Two permission sets share the same endpoint, window names and store.
+    const scopes = ['tenant-a/user/reader', 'tenant-a/user/manager'];
+    for (final (index, scope) in scopes.indexed) {
+      final peer = Peer();
+      final client = open(peer, scope, 'initial');
+      for (final name in ['orders', 'stock']) {
+        final view = next(StreamIterator(client.watch(name)));
+        final cmd = await peer.command();
+        expect(cmd['window'], name);
+        expect(cmd.containsKey('cursor'), isFalse);
+        peer.send(cmd['id'], snapshot(index + 1));
+        expect((await view).live, isTrue);
+      }
+      await client.close();
+    }
+    expect(store.data, hasLength(4));
+    final before = Map.of(store.data);
+    final peer = Peer();
+    final client = open(peer, scopes.last, 'rotated');
+    final orders = StreamIterator(client.watch('orders'));
+    final cached = await next(orders);
+    expect(cached.live, isFalse);
+    expect(cached.rows.single['value'], 2);
+    final cmd = await peer.command();
+    expect(cmd['cursor'], cached.cursor);
+    final denied = expectLater(orders.moveNext(), throwsStateError);
+    peer.send(cmd['id'], '!denied');
+    await denied;
+    expect(client.current('orders'), isNull);
+    await client.close();
+    expect(store.data, hasLength(3));
+    for (final entry in store.data.entries) {
+      expect(entry.value, before[entry.key]);
+    }
+
+    // A fresh session cannot resume the denied view. Its sibling is intact.
+    final retry = Peer();
+    final reopened = open(retry, scopes.last, 'fresh');
+    final pending = StreamIterator(reopened.watch('orders'));
+    final fresh = next(pending);
+    final hello = await retry.command();
+    expect(hello.containsKey('cursor'), isFalse);
+    retry.send(hello['id'], snapshot(3));
+    expect((await fresh).live, isTrue);
+    final sibling = await next(StreamIterator(reopened.watch('stock')));
+    expect((await retry.command())['cursor'], sibling.cursor);
+    expect(sibling.live, isFalse);
+    expect(sibling.rows.single['value'], 2);
+    await reopened.close(clearCache: true);
+    expect(store.data, hasLength(2));
+    final readerPeer = Peer();
+    final reader = open(readerPeer, scopes.first, 'new');
+    for (final name in ['orders', 'stock']) {
+      final retained = await next(StreamIterator(reader.watch(name)));
+      expect(retained.live, isFalse);
+      expect(retained.rows.single['value'], 1);
+      expect((await readerPeer.command())['cursor'], retained.cursor);
+    }
+    await reader.close(clearCache: true);
+    expect(store.data, isEmpty);
+  }, timeout: const Timeout(Duration(seconds: 8)));
+
   test('policy close revokes the entire scope including detached views',
       () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
