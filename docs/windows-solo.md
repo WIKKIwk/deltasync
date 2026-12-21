@@ -5,6 +5,9 @@ delivery p95 for shared sockets (8.418 ms versus 7.438 ms). It compared
 two transports. Timing that experiment alone cannot attribute the whole
 difference to one function.
 
+See the [follow-up measurements](windows-wake.md) for the health wait
+and wake order changes.
+
 ## Costs removed
 
 * Each pass allocated a vector and a boxed wait for every open view.
