@@ -2,7 +2,7 @@
 
 Keep an ordered JSON list in sync between an Axum application and Dart or Flutter. The server publishes the current list after a committed change. The client receives a snapshot, then changes to fields, membership and order. Reconnecting clients can reuse a cached list.
 
-**0.1 engineering preview.** One server process, one authorized view per feed, one socket per watched client. The database and the UI remain in the application. See the [extraction map](docs/extraction.md) for the scope of this first version.
+**Rust 0.2 engineering preview, Dart 0.1, WebSocket protocol v1.** One server process, one authorized view per feed, one socket per watched client. The database and the UI remain in the application. See the [extraction map](docs/extraction.md) for the scope of this first version.
 
 ## Integrate with an existing stream
 
@@ -20,7 +20,7 @@ The Rust and Dart snippets pin tested Git commits. Git must have read access to 
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "11432ac2ab447ec0826cafe625f487d6d576da61" }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "829dbdddda728aeefc4b3dda2f06622b125ea4f1" }
 axum = "0.8"
 serde_json = "1"
 ```
@@ -50,7 +50,7 @@ Enable `postgres` to use an existing SQLx 0.8 pool. The default build skips SQLx
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "11432ac2ab447ec0826cafe625f487d6d576da61", features = ["postgres"] }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "829dbdddda728aeefc4b3dda2f06622b125ea4f1", features = ["postgres"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
@@ -85,20 +85,34 @@ Select the ID in its original type. Text keys must be nonempty. Keys such as `"0
 
 Choose one way to signal changes before starting the feed.
 
-- **Any writer** — on PostgreSQL 14+, call `source.install_trigger(&pool, "public", "parcels").await?` once as a migration, or use `source.trigger_sql("public", "parcels")?` in your migration tool. The base table must have the same `id` as the query. Reinstall once when upgrading an older trigger for UUID or text IDs, or when switching from statement notifications. This replaces the channel's old trigger with a truncate trigger and adds a row trigger using `deltasync_key_v1()`. Normal startup runs no DDL.
+- **Any writer** — on PostgreSQL 14+, call `source.install_trigger(&pool, "public", "parcels").await?` once as a migration, or use `source.trigger_sql("public", "parcels")?` in your migration tool. The base table must have the same `id` as the query. Reinstall once per table and channel to upgrade older triggers. The keyed trigger uses `deltasync_key_v2()` for row changes and truncation. Normal startup runs no DDL.
 - **Application writes** — call `source.notify_id(&mut *tx, id).await?` for each affected ID before `tx.commit().await?`. Signal both IDs when a key changes. Both approaches notify only on commit.
 
 Use a trusted, deterministic query where each result depends only on its own ID. Bind server-authorized filters such as `WHERE tenant_id = $1` with `.bind(tenant_id)?`. Notifications expose IDs to database listeners. The adapter rechecks the scoped SQL for every ID and converts IDs to strings on the wire. All subscribers to a feed receive the same rows.
+
+### Transaction grouping in Rust 0.2
+
+For a local checkout alongside your app, use this dependency.
+
+```toml
+deltasync = { path = "../deltasync", features = ["postgres"] }
+```
+
+The existing `PgSource::keyed` API enables grouping automatically. Upgrade the listener first, then reinstall the keyed trigger once or update your application writer. Either writer is sufficient. Both can coexist during rollout. Use the same database transaction for the data change and any manual hints. No extra table, background worker or Dart change is required.
+
+The two publishers use `ds2:<transaction-id>:<hint>` on the PostgreSQL channel. An ID is a JSON string, a rename carries both IDs, and an empty hint requests reconciliation. PostgreSQL folds byte-identical signals in a transaction. The listener groups a contiguous run from the same backend and transaction, normalizes distinct IDs, then refreshes the scoped projection. A protocol Sync on the listener replaces the 10 ms timer for tagged messages. It costs one database round trip. An ID can be changed again in the next transaction. Rolled-back signals never reach the listener.
+
+Older untagged notifications still use timed batching. Mixed versions can do additional reads. Keep custom publishers on the legacy format unless they implement the tagged format. Update any external consumers of raw PostgreSQL payloads before changing the trigger. The WebSocket format is unchanged.
 
 ### What gets read
 
 - Startup reads the initial window. A batch of changes normally uses one parameterized query for distinct IDs. The cache drops deleted and filtered-out rows. A simple field edit updates only its cache entry. Membership and rank changes also recompute local order.
 - When a visible row leaves a full window, the same statement fetches the missing replacements after the previous boundary. If an already cached row has moved there before its notification arrives, the adapter retries with its ID included before publishing. Index the primary key and the ordered columns, including filter columns where appropriate. The PostgreSQL query plan determines how many rows the database scans.
 - Reconnect, `TRUNCATE`, an unrecognized payload or `source.notify(&mut *tx).await?` reloads the window. Use this explicit invalidation when a write affects unknown IDs.
-- If an escaped notification would reach 8,000 bytes, the trigger or `notify_id` sends an empty notification to reload the window and let the write commit.
+- If an escaped notification would reach 8,000 bytes, the trigger or `notify_id` sends a tag with an empty hint to reload the window and let the write commit.
 - For aggregates, cross-row dependencies or other sort orders, keep `PgSource::new(channel, ordered_sql)?` with the original statement trigger or `notify`. That mode rereads the query on every batch.
 
-Each started feed holds one PostgreSQL session for `LISTEN` and reads. Share it across clients, leave pool capacity for writes and use a direct or session-pooled connection. Clients receive deltas and may skip intermediate states. Large transactions may span multiple batches.
+Each started feed holds one PostgreSQL session for `LISTEN` and reads. Share it across clients, leave pool capacity for writes and use a direct or session-pooled connection. Clients receive deltas and may skip intermediate states. For tagged batches exceeding 4,096 distinct IDs or 1 MiB of hint data the adapter reloads the projection. Legacy transactions can span multiple batches. A refresh reads the latest committed state and can include later writes.
 
 The first read must succeed. On a detected gap or failed refresh the feed keeps its last valid snapshot, closes sockets and retries with backoff. It listens again and reloads before accepting reconnects. Monitor `parcels.status()` for `Live`, `Recovering` or `Stopped`. Dropping every handle, route and active socket releases the listener.
 
@@ -160,8 +174,10 @@ Await `close(clearCache: true)` before switching accounts. It closes the stream,
 
 Run `cargo test --locked --all-targets` and `cargo clippy --locked --all-targets -- -D warnings`. In `dart/` run `dart analyze` and `dart test`. The WebSocket test uses an in-memory HTTP upgrade. The [wire fixture](dart/test/frames.jsonl) comes from [the Rust producer](examples/frames.rs). To regenerate after protocol changes, run `cargo run --quiet --example frames > dart/test/frames.jsonl` at the root, then rerun Dart tests. Epochs are randomized.
 
-Run `cargo test --locked --all-features --all-targets` for local adapter coverage. The nine ignored database tests run separately via the manual [PostgreSQL workflow](.github/workflows/postgres.yml) against a disposable PostgreSQL 18 service. One test disconnects its own listener to exercise recovery.
+Run `cargo test --locked --all-features --all-targets` for local adapter coverage. The ten ignored database tests run separately via the manual [PostgreSQL workflow](.github/workflows/postgres.yml) against a disposable PostgreSQL 18 service. One test disconnects its own listener to exercise recovery.
 
 The [short benchmark](docs/benchmark.md) measures a 100,000-row feed with 2,000 simultaneous WebSocket clients resuming from a cached snapshot. The report includes CPU, memory, SQL, payload bytes and delivery percentiles.
 
 This preview has no shared history across processes, multiplexed pagination, offline write queue or optimistic ACK tracking. Its throughput and reliability under production load have not been established.
+
+The [0.2 transaction benchmark](docs/postgres-transactions.md) compares mixed trigger and application signals, single edits and reordering on the same host.
