@@ -11,7 +11,9 @@ Disconnect a session when its authorization is revoked.
 
 ## Protocol
 
-Send one JSON text command per operation. Here is an example exchange.
+The default is one JSON text command per operation. When both peers
+negotiate `deltasync.resume.v1`, the [first two warm opens](windows-resume.md)
+can instead share one frame. Here is an example exchange.
 The first column of a reply is the decimal subscription ID, followed by
 one newline and the ordinary v1 frame. The newline lets Dart route a message
 without parsing the snapshot twice.
@@ -107,6 +109,6 @@ Follow the [isolated setup](postgres-transactions.md#repeat) with a fresh
 above 4,000 per process. Build the release benchmark with the postgres
 feature. Use `windows-serve` and `windows-clients` as the two executable
 arguments in their respective processes. Set `BENCH_SERVER_PID` and
-`BENCH_WINDOWS=separate`, `shared` or `equal-sockets` for the generator.
+`BENCH_WINDOWS=separate`, `shared`, `resume` or `equal-sockets` for the generator.
 The server binds only to 127.0.0.1 port 18099.
 See [raw results](windows.json).
