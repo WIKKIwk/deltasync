@@ -62,3 +62,54 @@ fn eviction_and_foreign_cursors_force_a_snapshot() {
         }
     }
 }
+
+#[test]
+fn snapshot_reuses_unchanged_spans_across_eviction_unicode_and_order_edits() {
+    let mut rows: Vec<_> = (0..512)
+        .map(|id| json!({"id":id.to_string(),"payload":"\n💚\"","old":true}))
+        .collect();
+    let feed = Feed::with_retention(
+        rows.clone(),
+        Retention {
+            changes: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let base = feed.sync(None);
+    let verify = |rows: &[Value]| {
+        let frame = feed.sync(Some(base.cursor));
+        assert_eq!(
+            decode(feed.sync(None)),
+            json!({"v":1,"cursor":frame.cursor,"rows":rows})
+        );
+        assert!(std::sync::Arc::ptr_eq(&frame.text, &feed.sync(None).text));
+    };
+    for step in 1..=25 {
+        for index in [0, 1, 52, 510, 511] {
+            rows[index]["payload"] = json!({"text":"🦀".repeat(step%6),"n":step});
+            rows[index].as_object_mut().unwrap().remove("old");
+        }
+        feed.publish(rows.clone()).unwrap();
+        if step % 3 == 0 {
+            verify(&rows);
+        }
+    }
+    rows.rotate_right(1);
+    feed.publish(rows.clone()).unwrap();
+    verify(&rows);
+    let mut readded = rows.remove(2);
+    feed.publish(rows.clone()).unwrap();
+    readded["payload"] = Value::Null;
+    rows.push(readded);
+    rows.insert(0, json!({"id":"never-seen","payload":[]}));
+    feed.publish(rows.clone()).unwrap();
+    verify(&rows);
+    rows.reverse();
+    feed.publish(rows.clone()).unwrap();
+    verify(&rows);
+    feed.publish(vec![]).unwrap();
+    verify(&[]);
+    feed.publish(rows.clone()).unwrap();
+    verify(&rows);
+}

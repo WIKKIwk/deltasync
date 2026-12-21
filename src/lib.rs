@@ -4,6 +4,7 @@ pub mod patch;
 #[cfg(feature = "postgres")]
 pub mod postgres;
 mod sequence;
+mod snapshot;
 #[cfg(feature = "axum")]
 mod socket;
 
@@ -115,7 +116,7 @@ impl View {
         }
     }
 
-    fn change(&self, next: &Self) -> Box<RawValue> {
+    fn change(&self, next: &Self) -> Value {
         let mut change = json!({});
         for (id, row) in &next.rows {
             self.row_change(&mut change, id, row);
@@ -129,7 +130,7 @@ impl View {
             change["remove"] = json!(removed)
         }
         self.order_change(&mut change, &next.ids);
-        to_raw_value(&change).unwrap()
+        change
     }
 }
 
@@ -141,7 +142,7 @@ struct Entry {
 struct State {
     view: View,
     cursor: Cursor,
-    snapshot: Option<Arc<str>>,
+    snapshot: Option<snapshot::Snapshot>,
     history: VecDeque<Entry>,
     bytes: usize,
     retention: Retention,
@@ -208,8 +209,11 @@ impl Feed {
         Ok(self.record(&mut state, change))
     }
 
-    fn record(&self, state: &mut State, change: Box<RawValue>) -> Cursor {
-        state.snapshot = None;
+    fn record(&self, state: &mut State, change: Value) -> Cursor {
+        if let Some(snapshot) = &mut state.snapshot {
+            snapshot.invalidate(&change);
+        }
+        let change = to_raw_value(&change).unwrap();
         state.cursor.rev += 1;
         let cursor = state.cursor;
         state.bytes += change.get().len();
@@ -263,22 +267,8 @@ impl Feed {
                 text: text.into(),
             };
         }
-        if let Some(text) = &state.snapshot {
-            return Frame {
-                cursor,
-                text: text.clone(),
-            };
-        }
-        let rows: Vec<_> = state
-            .view
-            .ids
-            .iter()
-            .map(|id| &state.view.rows[id])
-            .collect();
-        let text: Arc<str> = json!({"v":1,"cursor":cursor,"rows":rows})
-            .to_string()
-            .into();
-        state.snapshot = Some(text.clone());
+        let State { snapshot, view, .. } = &mut *state;
+        let text = snapshot::Snapshot::render(snapshot, view, cursor);
         Frame { cursor, text }
     }
 }

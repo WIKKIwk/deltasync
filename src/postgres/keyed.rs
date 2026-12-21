@@ -2,7 +2,7 @@
 //! sort key. Only this listener writes its feed, including during recovery.
 use super::{Error, PgSource, id::Kind, trigger::quote};
 use crate::{Feed, View};
-use serde_json::{Value, json, value::to_raw_value};
+use serde_json::{Value, json};
 use sqlx::{Arguments, Executor, Postgres};
 use std::collections::BTreeSet;
 
@@ -314,7 +314,7 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
             view.rows.insert(id, row);
         }
         if change != json!({}) {
-            feed.record(&mut state, to_raw_value(&change).unwrap());
+            feed.record(&mut state, change);
         }
         Ok(())
     }
