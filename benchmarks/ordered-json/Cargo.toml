@@ -1,0 +1,10 @@
+[package]
+name = "ordered-json-comparison"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+deltasync = { path = "../..", default-features = false }
+json-patch = "=6.0.0"
+serde_json = "1.0.157"
