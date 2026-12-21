@@ -1,4 +1,4 @@
-//! Short, closed-loop Linux benchmark. Run via the disposable benchmark workflow.
+//! Short, closed-loop benchmark. Run via the disposable benchmark workflow.
 mod metrics;
 use axum::Router;
 use deltasync::postgres::PgSource;
@@ -11,6 +11,7 @@ use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 const ROWS: usize = 100_000;
+const WIDTH: usize = 96;
 const CLIENTS: usize = 2_000;
 const ADDR: &str = "127.0.0.1:18099";
 const SELECT: &str = "SELECT id, priority, status FROM public.bench_orders";
@@ -53,18 +54,20 @@ async fn serve() {
 enum Edit {
     Status,
     Move,
+    Mixed,
 }
 impl Edit {
     fn params(self, step: usize) -> (i64, i32) {
         match self {
             Self::Status => ((step * 7919 % ROWS + 1) as i64, step as i32),
+            Self::Mixed => (1, -(step as i32)),
             Self::Move => ((ROWS + 1 - step) as i64, -(step as i32)),
         }
     }
 
     fn field(self) -> &'static str {
         match self {
-            Self::Status => "status",
+            Self::Status | Self::Mixed => "status",
             Self::Move => "priority",
         }
     }
@@ -75,6 +78,13 @@ impl Edit {
         assert_eq!(frame["changes"].as_array().unwrap().len(), 1);
         let change = &frame["changes"][0];
         let (id, value) = self.params(step);
+        if matches!(self, Self::Mixed) {
+            assert_eq!(change["set"].as_object().unwrap().len(), WIDTH);
+            for key in 1..=WIDTH {
+                assert_eq!(change["set"][key.to_string()]["status"], value);
+            }
+            return;
+        }
         assert_eq!(change["set"][id.to_string()][self.field()], value);
         if matches!(self, Self::Move) {
             assert_eq!(
@@ -105,6 +115,13 @@ impl Driver {
             "UPDATE public.bench_orders SET {}=$1 WHERE id=$2",
             edit.field()
         );
+        let mixed = matches!(edit, Edit::Mixed);
+        let width = if mixed { WIDTH } else { 1 };
+        let source = PgSource::keyed("bench_changes", SELECT, "priority", None).unwrap();
+        let mut monitor = sqlx::postgres::PgListener::connect_with(&self.db)
+            .await
+            .unwrap();
+        monitor.listen("bench_changes").await.unwrap();
         let mut samples = Vec::with_capacity(rounds * CLIENTS);
         let mut last = Vec::new();
         let mut bytes = 0usize;
@@ -116,13 +133,31 @@ impl Driver {
             let (id, value) = edit.params(step);
             self.revision += 1;
             let start = Instant::now();
-            let result = sqlx::query(&sql)
+            if mixed {
+                // The trigger and an application publisher both signal all IDs.
+                let mut tx = self.db.begin().await.unwrap();
+                let result = sqlx::query(
+                    "UPDATE public.bench_orders SET status=$1 WHERE id BETWEEN 1 AND $2",
+                )
                 .bind(value)
-                .bind(id)
-                .execute(&self.db)
+                .bind(WIDTH as i64)
+                .execute(&mut *tx)
                 .await
                 .unwrap();
-            assert_eq!(result.rows_affected(), 1);
+                assert_eq!(result.rows_affected(), WIDTH as u64);
+                for key in 1..=WIDTH {
+                    source.notify_id(&mut *tx, key).await.unwrap();
+                }
+                tx.commit().await.unwrap();
+            } else {
+                let result = sqlx::query(&sql)
+                    .bind(value)
+                    .bind(id)
+                    .execute(&self.db)
+                    .await
+                    .unwrap();
+                assert_eq!(result.rows_affected(), 1);
+            }
             let mut worst = Duration::ZERO;
             for _ in 0..CLIENTS {
                 let msg = self.rx.recv().await.unwrap();
@@ -138,9 +173,18 @@ impl Driver {
         }
         let after = self.resources.sample();
         let usage = before.report(&after);
-        json!({"updates":rounds,"deliveries":samples.len(),"json_bytes":bytes,
+        // A separate commit on this channel would invalidate the feed.
+        // Sync the observer instead, then count only committed hints.
+        use sqlx::{Acquire, Connection};
+        monitor.acquire().await.unwrap().ping().await.unwrap();
+        let notifications = std::iter::from_fn(|| monitor.next_buffered()).count();
+        assert!((width * rounds..=2 * width * rounds).contains(&notifications));
+        if mixed {
+            tokio::time::sleep(Duration::from_millis(75)).await;
+        }
+        json!({"updates":rounds,"width":width,"notifications":notifications,"deliveries":samples.len(),"json_bytes":bytes,
             "delivery_ms":latency(&mut samples),"last_client_ms":latency(&mut last),
-            "usage":usage,"sql":metrics::statements(&self.db,rounds).await})
+            "usage":usage,"sql":metrics::statements(&self.db,rounds,width).await})
     }
 }
 
@@ -223,7 +267,8 @@ async fn run() {
     let _ = driver.measure(Edit::Status, 5, 0).await;
     let status = driver.measure(Edit::Status, 60, 5).await;
     let reorder = driver.measure(Edit::Move, 10, 0).await;
-    let result = json!({"rows":ROWS,"clients":CLIENTS,"cold_ms":cold_ms,"cold_json_bytes":size,
+    let mixed = driver.measure(Edit::Mixed, 12, 0).await;
+    let result = json!({"mixed":mixed,"rows":ROWS,"clients":CLIENTS,"cold_ms":cold_ms,"cold_json_bytes":size,
         "join":joined,"hello_bytes":hello.len()*CLIENTS,"ack_bytes":ack_bytes,
         "status":status,"reorder":reorder});
     println!("BENCH_RESULT {result}");

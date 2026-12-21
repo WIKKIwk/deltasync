@@ -28,6 +28,7 @@ struct Process {
     high_water_kib: u64,
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn ticks(stat: &str) -> u64 {
     // comm can contain spaces and ')'. The first remaining column is field 3.
     stat.rsplit_once(')')
@@ -41,6 +42,27 @@ fn ticks(stat: &str) -> u64 {
 }
 
 impl Process {
+    #[cfg(target_os = "macos")]
+    fn read(pid: u32, _: f64) -> Self {
+        let result = Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "time=,rss="])
+            .output()
+            .unwrap();
+        let line = String::from_utf8(result.stdout).unwrap();
+        let mut parts = line.split_whitespace();
+        let cpu_seconds = parts
+            .next()
+            .unwrap()
+            .split(':')
+            .fold(0., |n, s| n * 60. + s.parse::<f64>().unwrap());
+        Self {
+            cpu_seconds,
+            rss_kib: parts.next().unwrap().parse().unwrap(),
+            high_water_kib: 0,
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn read(pid: u32, hz: f64) -> Self {
         let read = |name| fs::read_to_string(format!("/proc/{pid}/{name}")).unwrap();
         let status = read("status");
@@ -53,14 +75,14 @@ impl Process {
 
     fn report(&self, end: &Self, seconds: f64) -> Value {
         json!({"cpu_pct":100.*(end.cpu_seconds-self.cpu_seconds)/seconds,
-               "rss_mib":end.rss_kib as f64/1024.,"peak_mib":end.high_water_kib as f64/1024.})
+               "rss_mib":end.rss_kib as f64/1024.,"peak_mib":(end.high_water_kib != 0).then_some(end.high_water_kib as f64/1024.)})
     }
 }
 
 pub struct Resources {
     pid: u32,
     hz: f64,
-    pg: PathBuf,
+    pg: Option<PathBuf>,
 }
 
 impl Resources {
@@ -73,18 +95,23 @@ impl Resources {
                 .trim()
                 .parse()
                 .unwrap(),
-            pg: std::env::var("BENCH_PG_CGROUP").unwrap().into(),
+            pg: std::env::var_os("BENCH_PG_CGROUP").map(PathBuf::from),
         }
     }
 
     pub fn sample(&self) -> Sample {
-        let read = |name| fs::read_to_string(self.pg.join(name)).unwrap();
+        let db = self.pg.as_ref().map(|dir| {
+            let read = |name| fs::read_to_string(dir.join(name)).unwrap();
+            (
+                field(&read("cpu.stat"), "usage_usec"),
+                read("memory.current").trim().parse::<u64>().unwrap(),
+            )
+        });
         Sample {
             time: Instant::now(),
             server: Process::read(self.pid, self.hz),
             clients: Process::read(std::process::id(), self.hz),
-            db_usec: field(&read("cpu.stat"), "usage_usec"),
-            db_bytes: read("memory.current").trim().parse().unwrap(),
+            db,
         }
     }
 }
@@ -93,8 +120,7 @@ pub struct Sample {
     time: Instant,
     server: Process,
     clients: Process,
-    db_usec: u64,
-    db_bytes: u64,
+    db: Option<(u64, u64)>,
 }
 
 impl Sample {
@@ -102,8 +128,8 @@ impl Sample {
         let seconds = end.time.duration_since(self.time).as_secs_f64();
         json!({"seconds":seconds,"server":self.server.report(&end.server,seconds),
             "generator":self.clients.report(&end.clients,seconds),
-            "postgres":{"cpu_pct":(end.db_usec-self.db_usec) as f64/10000./seconds,
-            "cgroup_mib":end.db_bytes as f64/1048576.}})
+            "postgres":self.db.zip(end.db).map(|((a,_),(b,bytes))|json!({"cpu_pct":(b-a) as f64/10000./seconds,
+            "cgroup_mib":bytes as f64/1048576.}))})
     }
 }
 
@@ -113,7 +139,7 @@ pub async fn reset(pool: &PgPool) {
         .execute(pool).await.unwrap();
 }
 
-pub async fn statements(pool: &PgPool, count: usize) -> Value {
+pub async fn statements(pool: &PgPool, count: usize, width: usize) -> Value {
     let data: Value = sqlx::query_scalar(
         r#"
     SELECT jsonb_object_agg(kind, to_jsonb(s) - 'kind') FROM (
@@ -130,9 +156,13 @@ pub async fn statements(pool: &PgPool, count: usize) -> Value {
     .fetch_one(pool)
     .await
     .unwrap();
-    for key in ["read", "write"] {
-        assert_eq!(data[key]["calls"], count, "{data}");
-        assert_eq!(data[key]["rows"], count, "{data}");
+    assert_eq!(data["write"]["calls"], count, "{data}");
+    assert_eq!(data["write"]["rows"], count * width, "{data}");
+    if width == 1 {
+        assert_eq!(data["read"]["calls"], count, "{data}");
+        assert_eq!(data["read"]["rows"], count, "{data}");
+    } else {
+        assert!(data["read"]["rows"].as_u64().unwrap() >= (count * width) as u64);
     }
     data
 }
