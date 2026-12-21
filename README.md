@@ -20,7 +20,7 @@ The Rust and Dart snippets pin tested Git commits. Git must have read access to 
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "86537aa0ccea6544f1fc7cfa126fc36b305345d4" }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "06cf4ed703d5f36f91fb240c44647b3245d465a7" }
 axum = "0.8"
 serde_json = "1"
 ```
@@ -46,6 +46,8 @@ Use unique, nonempty string IDs. Each publish supplies the complete ordered view
 
 Current Dart clients negotiate `set_many` automatically. Identical scalar updates can share a single field map. Older clients continue to receive ordinary `set` changes. No database migration is required. See the [rank move and batch measurements](docs/grouped-moves.md).
 
+For a first snapshot of at least 32,768 rows, the server can use up to three temporary helpers alongside the caller. They exit before the image is returned. Smaller views and single-core hosts use the serial path. No configuration is needed. See the [cold snapshot measurements](docs/cold-workers.md).
+
 Both `Feed::route()` and `PgFeed::route()` apply the smaller WebSocket read buffer and share encoded updates automatically. The incoming message limit stays at 4 KiB. Custom Axum handlers can apply the same buffer settings after authorization with `deltasync::websocket_upgrade(upgrade).on_upgrade(move |socket| feed.serve(socket))`. The initial reply goes out without waiting for the first heartbeat. See the [2,000-client memory measurements](docs/websocket-memory.md) and [snapshot and connection timings](docs/startup.md).
 
 ## Connect PostgreSQL
@@ -54,7 +56,7 @@ Enable `postgres` to use an existing SQLx 0.8 pool. The default build skips SQLx
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "86537aa0ccea6544f1fc7cfa126fc36b305345d4", features = ["postgres"] }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "06cf4ed703d5f36f91fb240c44647b3245d465a7", features = ["postgres"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
