@@ -50,7 +50,7 @@ function show(data) {
     for (const value of [...samples, median]) row.insertCell().textContent = fmt.format(value);
   }
   const url = new URL(location.href);
-  url.search = new URLSearchParams(new FormData(element("filters")));
+  url.search = new URLSearchParams(controls.map(control => [control.id, control.value]));
   url.hash = "observations";
   element("share").href = url;
   return url;

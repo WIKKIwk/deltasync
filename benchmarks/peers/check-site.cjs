@@ -57,11 +57,13 @@ async function check() {
       assert.equal(await page.locator('#change').isDisabled(), key in data[2000].delta.run);
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),key);
     }
+    await page.selectOption('#n','1000');
     await page.selectOption('#metric','bytes');
     await page.selectOption('#change','move');
     await page.goto(await page.locator('#share').getAttribute('href'));
     await page.reload();
     await page.waitForSelector('#values td');
+    assert.equal(await page.inputValue('#n'),'1000');
     assert.equal(await page.inputValue('#change'),'move');
     assert.equal(await page.inputValue('#metric'),'bytes');
     assert.deepEqual(errors,[]);
