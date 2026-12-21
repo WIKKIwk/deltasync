@@ -4,6 +4,7 @@ use super::{Cursor, View};
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap},
+    ops::Range,
     sync::Arc,
 };
 
@@ -15,23 +16,114 @@ pub(super) struct Snapshot {
     offsets: Vec<usize>,
     slots: HashMap<String, usize>,
     dirty: BTreeSet<usize>,
-    reordered: bool,
+    // Map rendered positions back to the original ID index. An empty
+    // layout is identity. Pending ranges refer to the last rendered text.
+    layout: Vec<Range<usize>>,
+    pending: Order,
+}
+
+// Keep both lookup and composition bounded even with no replay retention.
+const MAX_SPANS: usize = 32;
+
+enum Order {
+    Same,
+    Copy(Vec<Range<usize>>),
+    Rebuild,
+}
+
+impl Order {
+    fn apply(&mut self, change: &Value) {
+        if change.get("order").is_some() {
+            *self = Self::Rebuild;
+        } else if let Some(edit) = change.get("edit") {
+            // Only internal, membership-preserving sequence edits can reuse
+            // the index. Inserts and deletes take the general rebuild path.
+            let ops = edit["ops"].as_array().unwrap();
+            if matches!(self, Self::Rebuild)
+                || edit["base_len"] != edit["len"]
+                || ops.len() > MAX_SPANS
+                || ops.iter().any(|op| op[0] != 0)
+            {
+                *self = Self::Rebuild;
+                return;
+            }
+            let ranges = ops
+                .iter()
+                .map(|op| {
+                    let start = op[1].as_u64().unwrap() as usize;
+                    start..start + op[2].as_u64().unwrap() as usize
+                })
+                .collect::<Vec<_>>();
+            *self = match self {
+                Self::Copy(previous) => {
+                    compose(previous, &ranges).map_or(Self::Rebuild, Self::Copy)
+                }
+                _ => Self::Copy(ranges),
+            };
+        }
+    }
+}
+
+// Express a permutation of an already permuted list in its original slots.
+// Coalesce adjacent spans, e.g. successive last-to-front moves stay at two.
+fn compose(layout: &[Range<usize>], ranges: &[Range<usize>]) -> Option<Vec<Range<usize>>> {
+    let mut result: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        let mut start = 0;
+        for part in layout {
+            let end = start + part.len();
+            let lo = range.start.max(start);
+            let hi = range.end.min(end);
+            if lo < hi {
+                let slice = part.start + (lo - start)..part.start + (hi - start);
+                if let Some(last) = result.last_mut()
+                    && last.end == slice.start
+                {
+                    last.end = slice.end;
+                } else if result.len() == MAX_SPANS {
+                    return None;
+                } else {
+                    result.push(slice);
+                }
+            }
+            start = end;
+            if end >= range.end {
+                break;
+            }
+        }
+    }
+    Some(result)
 }
 
 impl Snapshot {
+    fn position(&self, id: &str) -> Option<usize> {
+        let &slot = self.slots.get(id)?;
+        if self.layout.is_empty() {
+            return Some(slot);
+        }
+        let mut start = 0;
+        for part in &self.layout {
+            if part.contains(&slot) {
+                return Some(start + (slot - part.start));
+            }
+            start += part.len();
+        }
+        None
+    }
+
     pub(super) fn invalidate(&mut self, change: &Value) {
         // Track against the last rendered image, even through many changes
         // and replay evictions. Removing and readding an ID must not reuse it.
         for field in ["set", "unset", "add"] {
             if let Some(rows) = change[field].as_object() {
                 for id in rows.keys() {
-                    if let Some(&slot) = self.slots.get(id) {
+                    if let Some(slot) = self.position(id) {
                         self.dirty.insert(slot);
                     }
                 }
             }
         }
-        self.reordered |= change.get("order").is_some() || change.get("edit").is_some();
+        self.pending.apply(change);
     }
 
     // An equal-width edit leaves every offset intact. Never mutate a frame
@@ -47,9 +139,16 @@ impl Snapshot {
         if header.len() != self.offsets[0] {
             return false;
         }
-        let mut edits = Vec::with_capacity(self.dirty.len());
+        // Bound staging while checking widths. Large changes stream into a
+        // replacement image without first holding every encoded row.
+        let mut budget = 256 * 1024usize;
+        let mut edits = Vec::with_capacity(self.dirty.len().min(256));
         for &slot in &self.dirty {
             let range = self.offsets[slot]..self.offsets[slot + 1] - 1;
+            if range.len() > budget {
+                return false;
+            }
+            budget -= range.len();
             let row = serde_json::to_string(&view.rows[&view.ids[slot]]).unwrap();
             if range.len() != row.len() {
                 return false;
@@ -65,60 +164,61 @@ impl Snapshot {
     }
 
     pub(super) fn render(cache: &mut Option<Self>, view: &View, cursor: Cursor) -> Arc<str> {
-        if let Some(old) = cache.as_mut()
-            && !old.reordered
-            && (old.dirty.is_empty() || old.patch_exclusive(view, cursor))
-        {
-            return old.text.clone();
+        if let Some(old) = cache.as_mut() {
+            match std::mem::replace(&mut old.pending, Order::Same) {
+                Order::Same => {
+                    if old.dirty.is_empty() || old.patch_exclusive(view, cursor) {
+                        return old.text.clone();
+                    }
+                    let all = 0..view.ids.len();
+                    old.splice(view, cursor, std::slice::from_ref(&all));
+                    return old.text.clone();
+                }
+                Order::Copy(ranges) => {
+                    let layout = if old.layout.is_empty() {
+                        Some(ranges.clone())
+                    } else {
+                        compose(&old.layout, &ranges)
+                    };
+                    if let Some(layout) = layout {
+                        old.splice(view, cursor, &ranges);
+                        old.layout = layout;
+                        return old.text.clone();
+                    }
+                }
+                Order::Rebuild => {}
+            }
         }
         let mut out = Vec::with_capacity(cache.as_ref().map_or(0, |s| s.text.len()));
         out.extend_from_slice(br#"{"cursor":"#);
         serde_json::to_writer(&mut out, &cursor).unwrap();
         out.extend_from_slice(br#","rows":["#);
         let mut offsets = Vec::with_capacity(view.ids.len() + 1);
-        let slots = match cache.take() {
-            Some(old) if !old.reordered => {
-                // Field edits splice entire unmodified spans with no row
-                // lookups. Only the offsets need adjusting for length changes.
-                let mut first = 0;
-                for &slot in &old.dirty {
-                    old.copy_span(first, slot, &mut out, &mut offsets);
-                    offsets.push(out.len());
-                    serde_json::to_writer(&mut out, &view.rows[&view.ids[slot]]).unwrap();
-                    out.push(b',');
-                    first = slot + 1;
-                }
-                old.copy_span(first, view.ids.len(), &mut out, &mut offsets);
-                old.slots
+        let previous = cache.take();
+        let mut slots = HashMap::with_capacity(view.ids.len());
+        for (i, id) in view.ids.iter().enumerate() {
+            offsets.push(out.len());
+            let encoded = previous.as_ref().and_then(|old| {
+                let slot = old.position(id)?;
+                (!old.dirty.contains(&slot))
+                    .then(|| &old.text.as_bytes()[old.offsets[slot]..old.offsets[slot + 1] - 1])
+            });
+            if let Some(bytes) = encoded {
+                out.extend_from_slice(bytes);
+            } else {
+                // Baselines arrive in wire order. Walk their dense storage
+                // directly, but a keyed move or delete can change the
+                // logical order before the first snapshot is requested.
+                let row = match view.rows.get_index(i) {
+                    Some((key, row)) if key == id => row,
+                    _ => &view.rows[id],
+                };
+                serde_json::to_writer(&mut out, row).unwrap();
             }
-            previous => {
-                let mut slots = HashMap::with_capacity(view.ids.len());
-                for (i, id) in view.ids.iter().enumerate() {
-                    offsets.push(out.len());
-                    let encoded = previous.as_ref().and_then(|old| {
-                        let &slot = old.slots.get(id)?;
-                        (!old.dirty.contains(&slot)).then(|| {
-                            &old.text.as_bytes()[old.offsets[slot]..old.offsets[slot + 1] - 1]
-                        })
-                    });
-                    if let Some(bytes) = encoded {
-                        out.extend_from_slice(bytes);
-                    } else {
-                        // Baselines arrive in wire order. Walk their dense storage
-                        // directly, but a keyed move or delete can change the
-                        // logical order before the first snapshot is requested.
-                        let row = match view.rows.get_index(i) {
-                            Some((key, row)) if key == id => row,
-                            _ => &view.rows[id],
-                        };
-                        serde_json::to_writer(&mut out, row).unwrap();
-                    }
-                    out.push(b',');
-                    slots.insert(id.clone(), i);
-                }
-                slots
-            }
-        };
+            out.push(b',');
+            slots.insert(id.clone(), i);
+        }
+        drop(previous);
         offsets.push(out.len());
         if !view.ids.is_empty() {
             out.pop();
@@ -130,20 +230,52 @@ impl Snapshot {
             offsets,
             slots,
             dirty: BTreeSet::new(),
-            reordered: false,
+            pending: Order::Same,
+            layout: Vec::new(),
         });
         text
     }
 
-    fn copy_span(&self, first: usize, end: usize, out: &mut Vec<u8>, offsets: &mut Vec<usize>) {
+    // Copy only continuous runs of unchanged JSON. The dirty set is in
+    // source coordinates, while offsets.len() is the destination position.
+    fn splice(&mut self, view: &View, cursor: Cursor, ranges: &[Range<usize>]) {
+        let mut out = String::with_capacity(self.text.len() + 1024);
+        out.push_str(r#"{"cursor":"#);
+        out.push_str(&serde_json::to_string(&cursor).unwrap());
+        out.push_str(r#","rows":["#);
+        let mut offsets = Vec::with_capacity(view.ids.len() + 1);
+        for range in ranges {
+            let mut first = range.start;
+            for &slot in self.dirty.range(range.clone()) {
+                self.copy_span(first, slot, &mut out, &mut offsets);
+                let id = &view.ids[offsets.len()];
+                offsets.push(out.len());
+                out.push_str(&serde_json::to_string(&view.rows[id]).unwrap());
+                out.push(',');
+                first = slot + 1;
+            }
+            self.copy_span(first, range.end, &mut out, &mut offsets);
+        }
+        debug_assert_eq!(offsets.len(), view.ids.len());
+        offsets.push(out.len());
+        if !view.ids.is_empty() {
+            out.pop();
+        }
+        out.push_str(r#"],"v":1}"#);
+        self.text = Arc::from(out.as_str());
+        self.offsets = offsets;
+        self.dirty.clear();
+    }
+
+    fn copy_span(&self, first: usize, end: usize, out: &mut String, offsets: &mut Vec<usize>) {
         if first == end {
             return;
         }
         let start = self.offsets[first];
         let base = out.len();
         offsets.extend(self.offsets[first..end].iter().map(|&n| base + (n - start)));
-        out.extend_from_slice(&self.text.as_bytes()[start..self.offsets[end] - 1]);
-        out.push(b',');
+        out.push_str(&self.text[start..self.offsets[end] - 1]);
+        out.push(',');
     }
 }
 
@@ -193,5 +325,79 @@ mod tests {
             let decoded: Value = serde_json::from_str(&frame.text).unwrap();
             assert_eq!(decoded, json!({"cursor":cursor,"v":1,"rows":rows}));
         }
+    }
+
+    #[test]
+    fn composed_moves_reuse_slots_and_survive_membership_changes() {
+        let mut rows: Vec<_> = (0..500)
+            .map(|i| json!({"id":format!("item-{i}"),"status":0}))
+            .collect();
+        let feed = Feed::new(rows.clone()).unwrap();
+        let held = feed.sync(None);
+        let verify = |rows: &[Value]| {
+            let frame = feed.sync(None);
+            let value: Value = serde_json::from_str(&frame.text).unwrap();
+            assert_eq!(value, json!({"v":1,"cursor":frame.cursor,"rows":rows}));
+        };
+        for step in 1..=60 {
+            rows.rotate_right(1);
+            rows[0]["status"] = json!(step);
+            feed.publish(rows.clone()).unwrap();
+            if step % 3 == 0 {
+                verify(&rows);
+                let state = feed.state.lock().unwrap();
+                let image = state.snapshot.as_ref().unwrap();
+                assert_eq!(image.layout.len(), 2);
+                assert_eq!(image.position("item-0"), Some(step));
+            }
+        }
+        assert_eq!(
+            serde_json::from_str::<Value>(&held.text).unwrap()["rows"][0]["id"],
+            "item-0"
+        );
+        rows[120]["status"] = json!("💚");
+        feed.publish(rows.clone()).unwrap();
+        verify(&rows);
+        let mut removed = rows.remove(120);
+        feed.publish(rows.clone()).unwrap();
+        removed["status"] = json!("restored");
+        rows.insert(330, removed);
+        feed.publish(rows.clone()).unwrap();
+        verify(&rows);
+        assert!(
+            feed.state
+                .lock()
+                .unwrap()
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .layout
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn fragmented_moves_fall_back_and_match_the_full_view() {
+        let mut rows: Vec<_> = (0..512).map(|i| json!({"id":i.to_string()})).collect();
+        let feed = Feed::new(rows.clone()).unwrap();
+        drop(feed.sync(None));
+        let mut rebuilt = false;
+        for step in 0..55 {
+            let from = (step * 79 + 31) % rows.len();
+            let to = (step * 199 + 2) % rows.len();
+            let mut row = rows.remove(from);
+            row["note"] = json!(step);
+            rows.insert(to, row);
+            let cursor = feed.publish(rows.clone()).unwrap();
+            if step % 2 == 0 {
+                let value: Value = serde_json::from_str(&feed.sync(None).text).unwrap();
+                assert_eq!(value, json!({"v":1,"cursor":cursor,"rows":rows}));
+                let state = feed.state.lock().unwrap();
+                let layout = &state.snapshot.as_ref().unwrap().layout;
+                assert!(layout.len() <= super::MAX_SPANS);
+                rebuilt |= layout.is_empty();
+            }
+        }
+        assert!(rebuilt);
     }
 }
