@@ -95,16 +95,11 @@ class DeltaSync {
       final denied = error is _WindowDenied ||
           (_socket is WebSocketChannel &&
               (_socket as WebSocketChannel).closeCode == 1008);
-      _stop();
       if (denied) {
-        for (final out in _listeners) {
-          out.addError(error);
-        }
-        // Automatic policy shutdown has no caller to await the error.
-        // _clear reports storage failures through onError.
-        unawaited(close(clearCache: true).catchError((Object _) {}));
+        _deny(error);
         return;
       }
+      _stop();
       if (reset) {
         if (_current?.live == true) _emit(_current!.disconnected());
         _save?.cancel();
@@ -158,6 +153,15 @@ class DeltaSync {
     } catch (error) {
       fail(error);
     }
+  }
+
+  void _deny(Object error) {
+    for (final out in _listeners) {
+      out.addError(error);
+    }
+    // Automatic policy shutdown has no caller to await the error.
+    // _clear reports storage failures through onError.
+    unawaited(close(clearCache: true).catchError((Object _) {}));
   }
 
   void _stop() {

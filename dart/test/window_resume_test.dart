@@ -6,9 +6,8 @@ import 'package:deltasync/deltasync.dart';
 import 'package:test/test.dart';
 
 void main() {
-  for (final negotiate in [true, false]) {
-    test('two warm windows resume with protocol selection = $negotiate',
-        () async {
+  for (final mode in ['selected', 'ignored', 'rejected']) {
+    test('two warm windows resume with protocol offer $mode', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final incoming = StreamIterator(server);
       final windows = DeltaWindows(
@@ -26,8 +25,12 @@ void main() {
 
       Future<WebSocket> accept() async {
         expect(await incoming.moveNext(), isTrue);
+        if (mode == 'rejected') {
+          expect(
+              incoming.current.headers.value('sec-websocket-protocol'), isNull);
+        }
         final socket = await WebSocketTransformer.upgrade(incoming.current,
-            protocolSelector: negotiate
+            protocolSelector: mode == 'selected'
                 ? (offered) =>
                     offered.singleWhere((p) => p == 'deltasync.resume.v1')
                 : null);
@@ -64,11 +67,19 @@ void main() {
       final a = StreamIterator(windows.watch('left'));
       final b = StreamIterator(windows.watch('right'));
       await Future.wait([a.moveNext(), b.moveNext()]);
+      if (mode == 'rejected') {
+        expect(await incoming.moveNext(), isTrue);
+        final request = incoming.current;
+        expect(request.headers.value('sec-websocket-protocol'),
+            'deltasync.resume.v1');
+        request.response.statusCode = HttpStatus.badRequest;
+        await request.response.close();
+      }
       final retry = await accept();
       final resumed = StreamIterator(retry);
       expect(await resumed.moveNext(), isTrue);
       final data = jsonDecode(resumed.current as String);
-      if (negotiate) {
+      if (mode == 'selected') {
         expect(data, [
           [
             3,
@@ -87,8 +98,11 @@ void main() {
         ]);
       } else {
         expect((data as Map)['window'], 'left');
+        expect(data['cursor']['rev'], 1);
         expect(await resumed.moveNext(), isTrue);
-        expect(jsonDecode(resumed.current as String)['window'], 'right');
+        final second = jsonDecode(resumed.current as String);
+        expect(second['window'], 'right');
+        expect(second['cursor']['rev'], 2);
       }
       for (final i in [2, 1]) {
         final body = jsonEncode({
@@ -100,7 +114,8 @@ void main() {
           'base': i,
           'changes': []
         });
-        retry.add('${i + 2}\n$body');
+        final id = i + (mode == 'rejected' ? 4 : 2);
+        retry.add('$id\n$body');
       }
       expect(await Future.wait([a.moveNext(), b.moveNext()]), [true, true]);
       expect(a.current.live && b.current.live, isTrue);

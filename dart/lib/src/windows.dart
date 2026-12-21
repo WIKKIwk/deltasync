@@ -186,12 +186,22 @@ class DeltaWindows {
 
   void _lost(Object error) {
     final socket = _socket;
-    final denied = socket is WebSocketChannel && socket.closeCode == 1008;
+    if (socket is WebSocketChannel && socket.closeCode == 1008) {
+      // A policy close covers this entire transport, including detached
+      // views and views still restoring or waiting for a retry.
+      _closed = true;
+      _pending.clear();
+      unawaited(_disconnect());
+      for (final view in _views.values) {
+        view._deny(_WindowDenied());
+      }
+      return;
+    }
     final requests = _pending.values.toList();
     _pending.clear();
     unawaited(_disconnect());
     for (final request in requests) {
-      request.replies.addError(denied ? _WindowDenied() : error);
+      request.replies.addError(error);
     }
   }
 

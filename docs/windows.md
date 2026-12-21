@@ -35,7 +35,11 @@ without parsing the snapshot twice.
   `!busy` signals a duplicate name or the 32-window limit, and
   `!unavailable` signals a lost database listener. The Dart client
   clears the denied view and retries transient failures independently.
-  A transport failure reconnects all watched views with their own cursors.
+  A WebSocket policy close (1008) ends the entire instance and clears
+  every window it opened, including detached views. Use a new instance
+  after authorization. Report storage failures via `onError` and retry
+  `await views.close(clearCache: true)` before reusing the affected scope.
+  Ordinary transport failures reconnect watched views with their own cursors.
 * Inbound commands have the existing 4 KiB limit. The first command must
   arrive within 10 seconds. Invalid commands or reused open IDs end the
   connection. The heartbeat and 15-second write deadline are shared.

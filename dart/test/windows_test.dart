@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:deltasync/deltasync.dart';
 import 'package:stream_channel/stream_channel.dart';
 import 'package:test/test.dart';
@@ -134,6 +135,46 @@ void main() {
     expect((await next(b)).rows.first['value'], 42);
     expect(count, 2);
   });
+  test('policy close revokes the entire scope including detached views',
+      () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final requests = StreamIterator(server);
+    final store = Store();
+    final w = DeltaWindows(Uri.parse('ws://127.0.0.1:${server.port}/windows'),
+        cache: ViewCache(store, scope: 'alice'));
+    addTearDown(() async {
+      await w.close();
+      await requests.cancel();
+      await server.close(force: true);
+    });
+    final a = StreamIterator(w.watch('a')), b = StreamIterator(w.watch('b'));
+    final first = Future.wait([next(a), next(b)]);
+    expect(await requests.moveNext(), isTrue);
+    final socket = await WebSocketTransformer.upgrade(requests.current);
+    final messages = StreamIterator(socket);
+    for (var i = 1; i <= 2; i++) {
+      expect(await messages.moveNext(), isTrue);
+      final cmd = jsonDecode(messages.current as String);
+      socket.add('${cmd["id"]}\n${jsonEncode(snapshot(i))}');
+    }
+    await first;
+    await a.cancel();
+    expect(await messages.moveNext(), isTrue);
+    expect(jsonDecode(messages.current as String)['op'], 'close');
+    expect(w.current('a'), isNotNull);
+    expect(store.data, isNotEmpty);
+    final denied = expectLater(b.moveNext(), throwsStateError);
+    final drained = messages.moveNext();
+    await socket.close(WebSocketStatus.policyViolation);
+    await denied;
+    expect(await drained, isFalse);
+    expect(w.current('a'), isNull);
+    expect(w.current('b'), isNull);
+    expect(await w.watch('new').isEmpty, isTrue);
+    await w.close(); // Wait for the automatic cleanup without clearing again.
+    expect(store.data, isEmpty);
+  }, timeout: const Timeout(Duration(seconds: 8)));
+
   test('window caches survive restart independently and are cleared together',
       () async {
     final store = Store();
