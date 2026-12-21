@@ -124,14 +124,25 @@ impl<'a> Active<'a> {
     }
 }
 
-// The caller rotates a ready slot to the back to preserve fairness.
+// Start each pass in fair order. Only after every window was pending
+// may the last served window (at the back) get the first poll on wake.
+// A queued neighbor therefore gets its turn even under sustained traffic.
 async fn ready(active: &mut [Active<'_>]) -> (usize, Option<Cursor>) {
+    let mut parked = false;
     poll_fn(|cx| {
-        for (i, slot) in active.iter_mut().enumerate() {
+        let mut slots = active.iter_mut().enumerate();
+        if parked
+            && let Some((i, slot)) = slots.next_back()
+            && let Poll::Ready(cursor) = slot.updates.as_mut().poll_next(cx)
+        {
+            return Poll::Ready((i, cursor));
+        }
+        for (i, slot) in slots {
             if let Poll::Ready(cursor) = slot.updates.as_mut().poll_next(cx) {
                 return Poll::Ready((i, cursor));
             }
         }
+        parked = true;
         Poll::Pending
     })
     .await
@@ -287,4 +298,49 @@ async fn a_health_gap_invalidates_ready_data_even_after_recovery() {
     let mut reopened = live_updates(feed.subscribe(), status).unwrap();
     drop(health);
     assert_eq!(reopened.next().await, None);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn wake_hint_cannot_starve_a_queued_neighbor() {
+    let left = Feed::new(vec![]).unwrap();
+    let right = Feed::new(vec![]).unwrap();
+    let sources = [
+        WindowFeed::Memory(left.clone()),
+        WindowFeed::Memory(right.clone()),
+    ];
+    let mut active: Vec<_> = sources
+        .iter()
+        .enumerate()
+        .map(|(i, source)| {
+            Active::new(
+                source,
+                i.to_string(),
+                Command {
+                    id: i as u32 + 1,
+                    v: 1,
+                    op: Op::Open,
+                    window: None,
+                    cursor: None,
+                    set_many: false,
+                },
+            )
+            .unwrap()
+        })
+        .collect();
+    let rows = || vec![serde_json::json!({"id":"1"})];
+    let first = {
+        let mut wake = std::pin::pin!(ready(&mut active));
+        assert!(futures_util::poll!(&mut wake).is_pending());
+        left.publish(rows()).unwrap();
+        let right_cursor = right.publish(rows()).unwrap();
+        let event = wake.await;
+        assert_eq!(event, (1, Some(right_cursor)));
+        event.0
+    };
+    active[first..].rotate_left(1);
+    let next = right.publish(vec![]).unwrap();
+    assert_eq!(ready(&mut active).await, (0, Some(left.sync(None).cursor)));
+    active.rotate_left(1);
+    assert_eq!(ready(&mut active).await, (0, Some(next)));
 }
