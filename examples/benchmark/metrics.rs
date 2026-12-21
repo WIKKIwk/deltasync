@@ -99,6 +99,10 @@ impl Resources {
         }
     }
 
+    pub fn server_mib(&self) -> f64 {
+        Process::read(self.pid, self.hz).rss_kib as f64 / 1024.
+    }
+
     pub fn sample(&self) -> Sample {
         let db = self.pg.as_ref().map(|dir| {
             let read = |name| fs::read_to_string(dir.join(name)).unwrap();

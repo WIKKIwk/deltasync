@@ -1,5 +1,6 @@
 //! Short, closed-loop benchmark. Run via the disposable benchmark workflow.
 mod history;
+mod memory;
 mod metrics;
 mod snapshot;
 use axum::Router;
@@ -256,6 +257,11 @@ async fn run(mode: Option<history::Mode>) {
     drop(first);
     cold.close(None).await.unwrap();
     drop(cold);
+    if std::env::var_os("BENCH_RECONNECT").is_some() {
+        assert!(!grouped && !snapshot::enabled());
+        memory::run(db, resources, cursor).await;
+        return;
+    }
     let hello = json!({"v":1,"cursor":cursor}).to_string();
     let (tx, rx) = mpsc::channel(CLIENTS * 2);
     let before = resources.sample();
