@@ -20,7 +20,7 @@ The Rust and Dart snippets pin tested Git commits. Git must have read access to 
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "829dbdddda728aeefc4b3dda2f06622b125ea4f1" }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "f0ddaf5c0bf88b7bfbbe5bd9979c3634f01cd1bf" }
 axum = "0.8"
 serde_json = "1"
 ```
@@ -50,7 +50,7 @@ Enable `postgres` to use an existing SQLx 0.8 pool. The default build skips SQLx
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "829dbdddda728aeefc4b3dda2f06622b125ea4f1", features = ["postgres"] }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "f0ddaf5c0bf88b7bfbbe5bd9979c3634f01cd1bf", features = ["postgres"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
@@ -116,6 +116,54 @@ Each started feed holds one PostgreSQL session for `LISTEN` and reads. Share it 
 
 The first read must succeed. On a detected gap or failed refresh the feed keeps its last valid snapshot, closes sockets and retries with backoff. It listens again and reloads before accepting reconnects. Monitor `parcels.status()` for `Live`, `Recovering` or `Stopped`. Dropping every handle, route and active socket releases the listener.
 
+### Incremental histories
+
+Use `PgSource::history` when an owner has many events. This example returns
+one row per parcel, with a string `id` and an ordered `history` array.
+The feed caches that result once for all subscribers. A status edit
+refreshes the affected parcel's entire history. An event moving between
+parcels refreshes both owners together. An empty group disappears.
+
+```rust
+use deltasync::postgres::PgSource;
+
+let source = PgSource::history(
+    "parcel_events_changed",
+    "SELECT id, parcel_id, happened_at, status FROM public.parcel_events WHERE tenant_id = $1",
+    "parcel_id",
+    "happened_at",
+)?.bind(tenant_id)?;
+
+// In a one-time migration, before the listener starts
+source.install_trigger(&pool, "public", "parcel_events").await?;
+
+// At runtime
+let feed = source.start(&pool).await?;
+let app: axum::Router = axum::Router::new().route("/events", feed.route());
+let cached = feed.history_for(parcel_id);
+```
+
+- Keep the owner key unchanged in the SELECT and on the table. Give each
+  history source its own channel. Use non-null integer, UUID or text owners,
+  a unique nonempty event `id` within each owner and a sortable event column.
+  Events sort by that column and then the native event ID. Both IDs become
+  strings on the wire. Use deterministic collations for text keys.
+- Keep each event's eligibility local to its row. Bind authorization filters
+  on the server, authorize the route and share only within that scope. Avoid
+  a global LIMIT or OFFSET. An index such as
+  `(tenant_id, parcel_id, happened_at, id)` supports scoped reads.
+- Use the trigger above or call `notify_id` with the **owner ID** inside the
+  write transaction. Signal both old and new owners after a move. Use a
+  broad `notify` if dependencies outside the event row change.
+- `history_for` returns the cursor and a copy of one owner's last valid
+  events without SQL. It returns `None` for missing groups and other feed
+  types. Check `feed.status()` for freshness. A listener gap triggers a
+  full reload. The first read and recovery must fit in memory. Very long
+  histories increase per-owner reads and delta size. Bound the source
+  with a stable scope suitable for the application's retention policy.
+
+See the [100,000-event history benchmark](docs/postgres-history.md).
+
 ### Try the PostgreSQL example
 
 In an empty demo database create `public.parcels` with the following SQL.
@@ -174,7 +222,7 @@ Await `close(clearCache: true)` before switching accounts. It closes the stream,
 
 Run `cargo test --locked --all-targets` and `cargo clippy --locked --all-targets -- -D warnings`. In `dart/` run `dart analyze` and `dart test`. The WebSocket test uses an in-memory HTTP upgrade. The [wire fixture](dart/test/frames.jsonl) comes from [the Rust producer](examples/frames.rs). To regenerate after protocol changes, run `cargo run --quiet --example frames > dart/test/frames.jsonl` at the root, then rerun Dart tests. Epochs are randomized.
 
-Run `cargo test --locked --all-features --all-targets` for local adapter coverage. The ten ignored database tests run separately via the manual [PostgreSQL workflow](.github/workflows/postgres.yml) against a disposable PostgreSQL 18 service. One test disconnects its own listener to exercise recovery.
+Run `cargo test --locked --all-features --all-targets` for local adapter coverage. The thirteen ignored database tests run separately via the manual [PostgreSQL workflow](.github/workflows/postgres.yml) against a disposable PostgreSQL 18 service. One test disconnects its own listener to exercise recovery.
 
 The [short benchmark](docs/benchmark.md) measures a 100,000-row feed with 2,000 simultaneous WebSocket clients resuming from a cached snapshot. The report includes CPU, memory, SQL, payload bytes and delivery percentiles.
 
