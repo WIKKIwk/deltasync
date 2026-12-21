@@ -110,15 +110,21 @@ impl PgSource {
             let mut listener = PgListener::connect_with(pool).await?;
             listener.eager_reconnect(false);
             listener.listen(&self.channel).await?;
-            let scalar = if let Some(order) = &mut self.order {
+            if let Some(order) = &mut self.order {
                 let (kind, scalar) =
                     super::id::Kind::detect(&mut listener, &self.select, &self.params).await?;
                 order.kind = Some(kind);
-                scalar
-            } else {
-                false
-            };
-            let rows = self.load_as(&mut listener, scalar).await?;
+                if scalar {
+                    let sql = order.baseline(&self.select, true)?;
+                    let mut rows = sqlx::query_with(&sql, self.args.clone())
+                        .try_map(super::scalar::decode)
+                        .fetch_all(&mut listener)
+                        .await?;
+                    self.prepare_rows(&mut rows)?;
+                    return Ok((listener, rows));
+                }
+            }
+            let rows = self.load(&mut listener).await?;
             Ok((listener, rows))
         })
         .await
@@ -207,7 +213,9 @@ impl PgSource {
                 sleep(delay).await;
                 // LISTEN is not durable. Always replace the baseline after
                 // reacquiring a connection, even if no further NOTIFY arrives.
-                match self.open(pool).await.and_then(|(next, rows)| {
+                // Keep the cold baseline query futures out of the running
+                // listener's state while it waits for changes.
+                match Box::pin(self.open(pool)).await.and_then(|(next, rows)| {
                     feed.publish(rows)?;
                     Ok(next)
                 }) {
