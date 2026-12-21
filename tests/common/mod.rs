@@ -8,20 +8,25 @@ pub async fn connect(
     app: Router,
     cursor: Value,
 ) -> tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream> {
+    let mut stream = handshake(app).await;
+    stream
+        .send(Message::text(json!({"v":1,"cursor":cursor}).to_string()))
+        .await
+        .unwrap();
+    stream
+}
+
+pub async fn handshake(app: Router) -> tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream> {
     let (client, server) = tokio::io::duplex(8192);
     tokio::spawn(
         hyper::server::conn::http1::Builder::new()
             .serve_connection(TokioIo::new(server), TowerToHyperService::new(app))
             .with_upgrades(),
     );
-    let (mut stream, _) = client_async("ws://example.test/queue", client)
+    client_async("ws://example.test/queue", client)
         .await
-        .unwrap();
-    stream
-        .send(Message::text(json!({"v":1,"cursor":cursor}).to_string()))
-        .await
-        .unwrap();
-    stream
+        .unwrap()
+        .0
 }
 pub async fn read(
     stream: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,

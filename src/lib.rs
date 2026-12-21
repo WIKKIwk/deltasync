@@ -7,6 +7,8 @@ mod sequence;
 mod snapshot;
 #[cfg(feature = "axum")]
 mod socket;
+#[cfg(feature = "axum")]
+pub use socket::websocket_upgrade;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{

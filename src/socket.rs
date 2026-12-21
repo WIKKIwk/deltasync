@@ -7,6 +7,17 @@ use serde::Deserialize;
 use std::time::Duration;
 use tokio::time::timeout;
 
+/// Apply the built-in route's inbound limits to a custom Axum upgrade.
+/// Call before `on_upgrade`. Outgoing snapshots are independent of these limits.
+pub fn websocket_upgrade<F>(upgrade: WebSocketUpgrade<F>) -> WebSocketUpgrade<F> {
+    // A v1 hello and control frames normally fit in 512 bytes. Tungstenite
+    // grows on demand up to the existing 4 KiB incoming message limit.
+    upgrade
+        .read_buffer_size(512)
+        .max_frame_size(4096)
+        .max_message_size(4096)
+}
+
 #[derive(Deserialize)]
 struct Hello {
     v: u8,
@@ -19,9 +30,7 @@ impl Feed {
     pub fn route<S: Clone + Send + Sync + 'static>(&self) -> MethodRouter<S> {
         let feed = self.clone();
         get(move |upgrade: WebSocketUpgrade| async move {
-            upgrade
-                .max_message_size(4096)
-                .on_upgrade(move |socket| feed.serve(socket))
+            websocket_upgrade(upgrade).on_upgrade(move |socket| feed.serve(socket))
         })
     }
 
@@ -35,6 +44,7 @@ impl Feed {
         let Ok(Hello { v: 1, mut cursor }) = serde_json::from_str(&hello) else {
             return;
         };
+        drop(hello);
         let mut updates = self.subscribe();
         let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
         heartbeat.tick().await;

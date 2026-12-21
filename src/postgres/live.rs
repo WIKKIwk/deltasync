@@ -264,9 +264,7 @@ impl PgFeed {
             {
                 return Err(StatusCode::SERVICE_UNAVAILABLE);
             }
-            Ok(upgrade
-                .max_message_size(4096)
-                .on_upgrade(move |socket| view.serve(socket)))
+            Ok(crate::websocket_upgrade(upgrade).on_upgrade(move |socket| view.serve(socket)))
         })
     }
 
