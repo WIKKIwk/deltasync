@@ -70,7 +70,11 @@ impl Feed {
     }
 
     /// For dynamic authorization, select a Feed in the host's upgrade handler.
-    pub async fn serve(self, mut socket: WebSocket) {
+    pub async fn serve(self, socket: WebSocket) {
+        self.serve_socket(socket).await
+    }
+
+    pub(crate) async fn serve_socket(&self, mut socket: WebSocket) {
         let Ok(Some(Ok(Message::Text(hello)))) =
             timeout(Duration::from_secs(10), socket.recv()).await
         else {

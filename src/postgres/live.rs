@@ -258,19 +258,26 @@ impl PgFeed {
     /// a clone so a local variable going out of scope cannot stop the listener.
     pub fn route<S: Clone + Send + Sync + 'static>(&self) -> axum::routing::MethodRouter<S> {
         use axum::{extract::ws::WebSocketUpgrade, http::StatusCode, routing::get};
-        let view = self.clone();
+        // Axum clones the handler during routing. Share one handle until
+        // upgrade, then give each accepted connection its own status cursor.
+        let view = Arc::new(self.clone());
         get(move |upgrade: WebSocketUpgrade| async move {
             if !matches!(*view.status.borrow(), Status::Live) || view.status.has_changed().is_err()
             {
                 return Err(StatusCode::SERVICE_UNAVAILABLE);
             }
-            Ok(crate::websocket_upgrade(upgrade).on_upgrade(move |socket| view.serve(socket)))
+            Ok(crate::websocket_upgrade(upgrade)
+                .on_upgrade(move |socket| async move { view.serve_live(socket).await }))
         })
     }
 
     /// A database gap ends the socket. On reconnect, clients resume from
     /// their last cursor after the replacement SELECT has been validated.
     pub async fn serve(self, socket: axum::extract::ws::WebSocket) {
+        self.serve_live(socket).await
+    }
+
+    async fn serve_live(&self, socket: axum::extract::ws::WebSocket) {
         let mut status = self.status();
         if !matches!(*status.borrow_and_update(), Status::Live) {
             return;
@@ -278,7 +285,7 @@ impl PgFeed {
         tokio::select! {
             biased;
             _=status.changed()=>{},
-            _=self.feed.clone().serve(socket)=>{},
+            _=self.feed.serve_socket(socket)=>{},
         }
     }
 }
