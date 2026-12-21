@@ -63,16 +63,27 @@ pub fn sequence_edit(before: &[String], after: &[String]) -> Option<Value> {
             ops.push(json!([1, &after[start..cursor]]));
         }
     }
-    compact_edit(before.len(), fingerprint(before), after, ops)
+    compact_edit(
+        before.len(),
+        fingerprint(before),
+        after,
+        fingerprint(after),
+        ops,
+    )
 }
 
 /// The keyed adapter has already proved membership and uniqueness. A single
 /// rank change only rotates the affected interval. Copy runs always refer to
 /// the untouched baseline, including the runs before and after this interval.
 #[cfg(feature = "postgres")]
-pub(crate) fn move_one(ids: &mut [String], from: usize, to: usize) -> Option<Value> {
+pub(crate) fn move_one(
+    ids: &mut [String],
+    from: usize,
+    to: usize,
+    cached: &mut Option<String>,
+) -> Option<Value> {
     debug_assert_ne!(from, to);
-    let base = fingerprint(ids);
+    let base = cached.take().unwrap_or_else(|| fingerprint(ids));
     let runs = if from < to {
         ids[from..=to].rotate_left(1);
         [0..from, from + 1..to + 1, from..from + 1, to + 1..ids.len()]
@@ -85,22 +96,30 @@ pub(crate) fn move_one(ids: &mut [String], from: usize, to: usize) -> Option<Val
         .filter(|r| !r.is_empty())
         .map(|r| json!([0, r.start, r.len()]))
         .collect();
-    compact_edit(ids.len(), base, ids, ops)
+    let hash = fingerprint(ids);
+    *cached = Some(hash.clone());
+    compact_edit(ids.len(), base, ids, hash, ops)
 }
 
 fn compact_edit(
     base_len: usize,
     base_hash: String,
     after: &[String],
+    hash: String,
     ops: Vec<Value>,
 ) -> Option<Value> {
     let edit = json!({
         "base_len": base_len, "base_hash": base_hash,
-        "len": after.len(), "hash": fingerprint(after), "ops": ops,
+        "len": after.len(), "hash": hash, "ops": ops,
     });
     let edit_len = serde_json::to_vec(&edit)
         .expect("sequence edit serialization")
         .len();
+    // Even empty quoted IDs need two quotes and a separator per entry
+    // (plus one byte for the brackets). Avoid a third scan for sparse edits.
+    if edit_len <= after.len().saturating_mul(3) {
+        return Some(edit);
+    }
     // Most identifiers need no JSON escaping. Prove the compact win from a
     // cheap lower bound instead of serializing/allocating the entire old wire
     // list merely to measure it on every reorder.
@@ -176,7 +195,7 @@ mod tests {
                     let mut pointers = actual.iter().map(|id| id.as_ptr()).collect::<Vec<_>>();
                     let moved = pointers.remove(from);
                     pointers.insert(to, moved);
-                    let edit = move_one(&mut actual, from, to);
+                    let edit = move_one(&mut actual, from, to, &mut None);
                     assert_eq!(actual, expected);
                     assert!(actual.iter().map(|id| id.as_ptr()).eq(pointers));
                     assert_eq!(edit, sequence_edit(&before, &expected));

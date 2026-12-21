@@ -143,6 +143,9 @@ struct Entry {
     change: Box<RawValue>,
 }
 struct State {
+    // The last keyed move already computed the next move's base hash.
+    #[cfg(feature = "postgres")]
+    order_hash: Option<String>,
     view: View,
     cursor: Cursor,
     snapshot: Option<snapshot::Snapshot>,
@@ -192,6 +195,8 @@ impl Feed {
             rev: 0,
         };
         let state = State {
+            #[cfg(feature = "postgres")]
+            order_hash: None,
             cursor,
             view: View::build(rows)?,
             snapshot: None,
@@ -221,6 +226,10 @@ impl Feed {
             snapshot.before_replace(view, &change);
         }
         *view = next;
+        #[cfg(feature = "postgres")]
+        {
+            state.order_hash = None;
+        }
         Ok(self.record(state, change))
     }
 

@@ -231,13 +231,19 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
 
     // The cached row is still present when finding the insertion point.
     // A forward move loses one predecessor when the old row is removed.
-    fn move_existing(&self, view: &mut View, row: &Value, change: &mut Value) {
+    fn move_existing(
+        &self,
+        view: &mut View,
+        row: &Value,
+        change: &mut Value,
+        order_hash: &mut Option<String>,
+    ) {
         let id = row["id"].as_str().unwrap();
         let from = self.locate(view, &view.rows[id]);
         let insertion = self.locate(view, row);
         let to = insertion - usize::from(insertion > from);
         if from != to {
-            if let Some(edit) = crate::sequence::move_one(&mut view.ids, from, to) {
+            if let Some(edit) = crate::sequence::move_one(&mut view.ids, from, to, order_hash) {
                 change["edit"] = edit;
             } else {
                 change["order"] = json!(view.ids);
@@ -293,7 +299,12 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
         mut patch: View,
     ) -> Result<(), Error> {
         let mut state = feed.state.lock().unwrap();
-        let crate::State { view, snapshot, .. } = &mut *state;
+        let crate::State {
+            view,
+            snapshot,
+            order_hash,
+            ..
+        } = &mut *state;
         let mut change = json!({});
         let mut removed: BTreeSet<_> = ids
             .iter()
@@ -309,7 +320,7 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
             && let Some(old) = view.rows.get(id)
         {
             if old[rank] != row[rank] {
-                self.move_existing(view, row, &mut change);
+                self.move_existing(view, row, &mut change, order_hash);
             }
         } else if !removed.is_empty()
             || patch
@@ -332,6 +343,7 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
             {
                 snapshot.freeze_slots(view);
             }
+            *order_hash = None;
             view.ids = order;
         }
         if !removed.is_empty() {
@@ -528,6 +540,55 @@ mod tests {
             assert_eq!(snapshot["rows"][index]["priority"], rank);
             cursor = delta.cursor;
         }
+    }
+
+    #[test]
+    fn move_hash_tracks_status_changes_replacements_and_membership() {
+        let mut order = order();
+        order.limit = None;
+        let feed = Feed::new(
+            (1..=128)
+                .map(|n| json!({"id":n.to_string(),"priority":n}))
+                .collect(),
+        )
+        .unwrap();
+        let apply = |n: i64, rank: i64| {
+            let (cursor, before) = {
+                let state = feed.state.lock().unwrap();
+                (state.cursor, state.view.ids.clone())
+            };
+            order
+                .apply(&feed, &BTreeSet::from([n.to_string()]), vec![row(n, rank)])
+                .unwrap();
+            let delta: Value = serde_json::from_str(&feed.sync(Some(cursor)).text).unwrap();
+            let state = feed.state.lock().unwrap();
+            let edit = crate::sequence::sequence_edit(&before, &state.view.ids).unwrap();
+            assert_eq!(delta["changes"][0]["edit"], edit);
+        };
+        apply(128, -1);
+        order
+            .apply(
+                &feed,
+                &BTreeSet::from(["1".into()]),
+                vec![json!({"id":1,"priority":1,"status":true})],
+            )
+            .unwrap();
+        apply(127, -2);
+        order
+            .apply(
+                &feed,
+                &BTreeSet::from(["2".into(), "200".into()]),
+                vec![row(200, 200)],
+            )
+            .unwrap();
+        apply(200, -3);
+        feed.publish(
+            (1..=128)
+                .map(|n| json!({"id":n.to_string(),"priority":n}))
+                .collect(),
+        )
+        .unwrap();
+        apply(1, 150);
     }
 
     #[test]
