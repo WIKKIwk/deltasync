@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 import 'package:stream_channel/stream_channel.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'view.dart';
 import 'cache.dart';
+
+part 'windows.dart';
 
 /// One instance per authorized view. Subscribers share a single live socket.
 /// Dispose and clear on logout before creating a different account's client.
@@ -89,8 +92,9 @@ class DeltaSync {
     final generation = ++_generation;
     void fail(Object error, {bool reset = false}) {
       if (generation != _generation) return;
-      final denied = _socket is WebSocketChannel &&
-          (_socket as WebSocketChannel).closeCode == 1008;
+      final denied = error is _WindowDenied ||
+          (_socket is WebSocketChannel &&
+              (_socket as WebSocketChannel).closeCode == 1008);
       _stop();
       if (denied) {
         for (final out in _listeners) {
