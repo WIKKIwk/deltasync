@@ -2,7 +2,7 @@
 
 **Keep an ordered list in sync across Rust, Dart and Flutter.** Load it once, stream changes to fields and order, and resume from a saved cursor after a disconnect.
 
-[Try the parcel queue](#try-the-parcel-queue) · [Explore the benchmarks](https://wikkiwk.github.io/deltasync/) · [Inspect raw data](docs/scale.md) · [Reproduce a result](https://github.com/WIKKIwk/deltasync/issues)
+[Apache 2.0](LICENSE) · [Try the parcel queue](#try-the-parcel-queue) · [Explore the benchmarks](https://wikkiwk.github.io/deltasync/) · [Inspect raw data](docs/scale.md) · [Reproduce a result](https://github.com/WIKKIwk/deltasync/issues)
 
 [![SQL to reader p95 for one status change on 100,000 rows with 2,000 warm subscribers](site/cover.svg)](https://wikkiwk.github.io/deltasync/)
 
@@ -42,7 +42,7 @@ The Rust and Dart snippets pin the same tested Git revision. Update both pins to
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "caeab321462d67cf2cddcb3f844972a115f64cff" }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "0e12691856228214d510255876862df5d1f0587f" }
 axum = "0.8"
 serde_json = "1.0.157"
 ```
@@ -129,7 +129,7 @@ Enable `postgres` to use an existing SQLx 0.8 pool. The default build skips SQLx
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "caeab321462d67cf2cddcb3f844972a115f64cff", features = ["postgres"] }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "0e12691856228214d510255876862df5d1f0587f", features = ["postgres"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio"] }
 axum = "0.8"
 tokio = { version = "1.53.4", features = ["macros", "rt-multi-thread"] }
@@ -320,7 +320,7 @@ dependencies:
   deltasync:
     git:
       url: https://github.com/WIKKIwk/deltasync.git
-      ref: caeab321462d67cf2cddcb3f844972a115f64cff
+      ref: 0e12691856228214d510255876862df5d1f0587f
       path: dart
 ```
 
@@ -385,3 +385,7 @@ The [short benchmark](docs/benchmark.md) measures a 100,000-row feed with 2,000 
 This preview has no shared history across processes, client-defined pagination, offline write queue or optimistic ACK tracking. Its throughput and reliability under production load have not been established.
 
 The [0.2 transaction benchmark](docs/postgres-transactions.md) compares mixed trigger and application signals, single edits and reordering on the same host.
+
+## License
+
+DeltaSync is licensed under the [Apache License, Version 2.0](LICENSE). The [Dart package](dart/LICENSE) includes the same license text. Third-party dependencies retain their own licenses.
