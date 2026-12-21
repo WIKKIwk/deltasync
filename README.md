@@ -20,7 +20,7 @@ The Rust and Dart snippets pin the same tested Git revision. Update both pins to
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "418213ae18179eec4dacdcf431f133ab1e81bee6" }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "1caebbb6b8c490df18bff2b3df10a5597886473e" }
 axum = "0.8"
 serde_json = "1"
 ```
@@ -42,13 +42,23 @@ fn main() -> Result<(), deltasync::InvalidRow> {
 
 Use unique, nonempty string IDs. Each publish supplies the complete ordered view. Serialize competing writers in commit order. An identical publish is silent. With `default-features = false`, use `subscribe()` before `sync(cursor)` to plug in another transport.
 
-**Authorization belongs to the host.** Everyone admitted to a route sees the whole feed. For personalized data, authorize the request, select the corresponding feed on the server and call `feed.serve(socket)` after upgrade. The host must disconnect revoked subscriptions. Never use a client cursor as proof of access.
+**Authorization belongs to the host.** Everyone admitted to a route sees the whole feed. For personalized data, authorize the request, select the corresponding feed on the server and call `feed.upgrade(upgrade)` with the `deltasync::DeltaUpgrade` extractor. The host must disconnect revoked subscriptions. Never use a client cursor as proof of access.
 
 Current Dart clients negotiate `set_many` automatically. Identical scalar updates can share a single field map. Older clients continue to receive ordinary `set` changes. No database migration is required. See the [rank move and batch measurements](docs/grouped-moves.md).
 
 For a first snapshot of at least 32,768 rows, the server can use up to three temporary helpers alongside the caller. They exit before the image is returned. Smaller views and single-core hosts use the serial path. No configuration is needed. See the [cold snapshot measurements](docs/cold-workers.md).
 
-Both `Feed::route()` and `PgFeed::route()` apply the smaller WebSocket read buffer and share encoded updates automatically. The incoming message limit stays at 4 KiB. Custom Axum handlers can apply the same buffer settings after authorization with `deltasync::websocket_upgrade(upgrade).on_upgrade(move |socket| feed.serve(socket))`. The initial reply goes out without waiting for the first heartbeat. See the [2,000-client memory measurements](docs/websocket-memory.md) and [snapshot and connection timings](docs/startup.md).
+The standard `Feed`, `PgFeed` and `Windows` routes automatically send text frames
+of 8 KiB or more directly from their payload. A full restart no longer leaves a
+snapshot-sized output buffer on each socket. The 4 KiB inbound limit, heartbeat
+and v1 protocol stay the same. See the [restart profile](docs/restart-memory.md)
+and [connection timings](docs/startup.md).
+
+For a custom Axum handler, extract `deltasync::DeltaUpgrade`, authorize the
+request and return `feed.upgrade(upgrade)` or `windows.upgrade(upgrade)`.
+Existing `websocket_upgrade(upgrade).on_upgrade(...)` and `serve(socket)`
+handlers remain supported. An already upgraded Axum socket uses its original
+write buffer. Switch to the new extractor to get direct writes.
 
 ## Watch multiple views on one WebSocket
 
@@ -92,7 +102,7 @@ Enable `postgres` to use an existing SQLx 0.8 pool. The default build skips SQLx
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "418213ae18179eec4dacdcf431f133ab1e81bee6", features = ["postgres"] }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "1caebbb6b8c490df18bff2b3df10a5597886473e", features = ["postgres"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
@@ -283,7 +293,7 @@ dependencies:
   deltasync:
     git:
       url: https://github.com/WIKKIwk/deltasync.git
-      ref: 418213ae18179eec4dacdcf431f133ab1e81bee6
+      ref: 1caebbb6b8c490df18bff2b3df10a5597886473e
       path: dart
 ```
 
@@ -337,7 +347,7 @@ tests deliberately disconnect their own listeners.
 The [wire fixture](dart/test/frames.jsonl) comes from [the Rust producer](examples/frames.rs).
 To regenerate after protocol changes, run `cargo run --quiet --example frames > dart/test/frames.jsonl` at the root, then rerun Dart tests. Epochs are randomized.
 
-Run `python3 examples/chaos/run.py` on a dedicated test machine to check recovery with 100,000 rows and 2,000 sockets. The [chaos test report](docs/chaos.md) covers prerequisites, automatic cleanup, a damaged Dart cache and the 4.98 GiB server RSS observed after a full restart.
+Run `python3 examples/chaos/run.py` on a dedicated test machine to check recovery with 100,000 rows and 2,000 sockets. The [chaos test report](docs/chaos.md) covers prerequisites, automatic cleanup, a damaged Dart cache and the [memory fix](docs/restart-memory.md) for full restarts.
 
 The [short benchmark](docs/benchmark.md) measures a 100,000-row feed with 2,000 simultaneous WebSocket clients resuming from a cached snapshot. The report includes CPU, memory, SQL, payload bytes and delivery percentiles.
 

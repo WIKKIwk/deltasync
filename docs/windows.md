@@ -5,8 +5,8 @@ Each entry is an existing `Feed` or `PgFeed`. The application decides which
 entries an authenticated user may read. A name never selects arbitrary SQL
 or supplies access rights. Mount a fixed registry only where every caller
 can read all entries. For account-specific views, construct the authorized
-registry in the upgrade handler and call
-`websocket_upgrade(upgrade).on_upgrade(move |socket| windows.serve(socket))`.
+registry in the handler, extract `deltasync::DeltaUpgrade` and return
+`windows.upgrade(upgrade)` to use [direct writes](restart-memory.md).
 Disconnect a session when its authorization is revoked.
 
 ## Protocol

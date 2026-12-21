@@ -1,6 +1,7 @@
 # DeltaSync 0.2 recovery under load
 
-**Open risk.** On a 16 GiB Apple M4 the Axum process used about 108 MiB RSS with
+**Historical baseline.** These measurements precede the [direct write
+fix and follow-up runs](restart-memory.md). On a 16 GiB Apple M4 the Axum process used about 108 MiB RSS with
 2,000 warm connections. After a restart invalidated every cursor, RSS reached
 4.98 GiB and remained there through the next small edit. Allow for this case
 when sizing a deployment. The warm benchmark alone understates that demand.
@@ -81,5 +82,5 @@ three final runs passed. The high RSS was reproducible. In run 1 the server
 grew from 1,415,232 KiB after 500 cold responses to 5,224,800 KiB after 2,000.
 The growth per connection is close to the 2.59 MB snapshot size. Tungstenite
 0.29.0 reserves a per-socket output buffer and drains it after writes.
-Allocation profiling is needed to confirm how much of the retained memory
-comes from that buffer.
+The [allocation profile](restart-memory.md) confirms that the per-socket
+buffers account for the increase.
