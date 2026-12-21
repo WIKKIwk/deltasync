@@ -22,7 +22,7 @@ An optional SQLx listener either refreshes individual integer, UUID or text IDs 
 ## Deferred
 
 - Projection sharing across distinct feeds.
-- Multiple paginated windows per socket, background prefetch and optimistic write receipts.
+- Client-defined pagination, background prefetch and optimistic write receipts. [Server-defined windows](windows.md) can share a socket.
 - Sustained load tests and comparisons with full snapshots at equal compression and workload. The [short benchmark](benchmark.md) covers a single shared feed.
 
 Wire compatibility with Accord and its production uptime do not transfer to the extracted code.

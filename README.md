@@ -2,7 +2,7 @@
 
 Keep an ordered JSON list in sync between an Axum application and Dart or Flutter. The server publishes the current list after a committed change. The client receives a snapshot, then changes to fields, membership and order. Reconnecting clients can reuse a cached list.
 
-**Rust 0.2 engineering preview, Dart 0.1, WebSocket protocol v1.** One server process, one authorized view per feed, one socket per watched client. The database and the UI remain in the application. See the [extraction map](docs/extraction.md) for the scope of this first version.
+**Rust 0.2 engineering preview, Dart 0.1, WebSocket protocol v1.** One server process, one authorized view per feed, optional named views on one socket. The database and the UI remain in the application. See the [extraction map](docs/extraction.md) for the scope of this first version.
 
 ## Integrate with an existing stream
 
@@ -20,7 +20,7 @@ The Rust and Dart snippets pin tested Git commits. Git must have read access to 
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "06cf4ed703d5f36f91fb240c44647b3245d465a7" }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "912befce96909e47c1125c7d781aa3cbf117cbbf" }
 axum = "0.8"
 serde_json = "1"
 ```
@@ -50,13 +50,42 @@ For a first snapshot of at least 32,768 rows, the server can use up to three tem
 
 Both `Feed::route()` and `PgFeed::route()` apply the smaller WebSocket read buffer and share encoded updates automatically. The incoming message limit stays at 4 KiB. Custom Axum handlers can apply the same buffer settings after authorization with `deltasync::websocket_upgrade(upgrade).on_upgrade(move |socket| feed.serve(socket))`. The initial reply goes out without waiting for the first heartbeat. See the [2,000-client memory measurements](docs/websocket-memory.md) and [snapshot and connection timings](docs/startup.md).
 
+## Watch multiple views on one WebSocket
+
+Mount a separate route for each authorized set of views. Register existing
+`Feed` or `PgFeed` instances once. Keep ordinary routes for older clients.
+
+```rust
+use axum::Router;
+use deltasync::{Feed, Windows};
+
+fn routes(left: Feed, right: Feed) -> Router {
+    let windows = Windows::new().with("left", left).with("right", right);
+    Router::new().route("/windows", windows.route())
+}
+```
+
+```dart
+final views = DeltaWindows(Uri.parse('wss://example.org/windows'));
+final left = views.watch('left').listen((view) => print(view.revision));
+final right = views.watch('right').listen((view) => print(view.rows.length));
+await left.cancel(); // The right view stays connected.
+await views.close(clearCache: true); // At logout.
+```
+
+Use one instance per account and permission scope. Listeners of the same
+name share one subscription. The first listener opens the transport.
+The last cancellation closes it. Pass an optional scoped `ViewCache`
+to keep separate journals per window. See [limits, wire format and the
+2,000-socket comparison](docs/windows.md).
+
 ## Connect PostgreSQL
 
 Enable `postgres` to use an existing SQLx 0.8 pool. The default build skips SQLx. The [complete example](examples/postgres.rs) serves the same Dart and Flutter clients.
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "06cf4ed703d5f36f91fb240c44647b3245d465a7", features = ["postgres"] }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "912befce96909e47c1125c7d781aa3cbf117cbbf", features = ["postgres"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
@@ -245,7 +274,7 @@ dependencies:
   deltasync:
     git:
       url: https://github.com/WIKKIwk/deltasync.git
-      ref: 86537aa0ccea6544f1fc7cfa126fc36b305345d4
+      ref: 912befce96909e47c1125c7d781aa3cbf117cbbf
       path: dart
 ```
 
@@ -281,6 +310,6 @@ Run `cargo test --locked --all-features --all-targets` for local adapter coverag
 
 The [short benchmark](docs/benchmark.md) measures a 100,000-row feed with 2,000 simultaneous WebSocket clients resuming from a cached snapshot. The report includes CPU, memory, SQL, payload bytes and delivery percentiles.
 
-This preview has no shared history across processes, multiplexed pagination, offline write queue or optimistic ACK tracking. Its throughput and reliability under production load have not been established.
+This preview has no shared history across processes, client-defined pagination, offline write queue or optimistic ACK tracking. Its throughput and reliability under production load have not been established.
 
 The [0.2 transaction benchmark](docs/postgres-transactions.md) compares mixed trigger and application signals, single edits and reordering on the same host.

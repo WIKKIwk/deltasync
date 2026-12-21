@@ -1,0 +1,1222 @@
+{
+  "benchmark": "912befce96909e47c1125c7d781aa3cbf117cbbf",
+  "medians": {
+    "join_ms": {
+      "separate": 157.37258350000002,
+      "shared": 74.428125
+    },
+    "server_join_rss": {
+      "separate": 113.0390625,
+      "shared": 106.7421875
+    },
+    "one_p50": {
+      "separate": 4.124542,
+      "shared": 4.4272290000000005
+    },
+    "one_p95": {
+      "separate": 7.438354499999999,
+      "shared": 8.4175
+    },
+    "one_p99": {
+      "separate": 8.275813000000001,
+      "shared": 9.5501875
+    },
+    "one_cpu_ms": {
+      "separate": 245.0,
+      "shared": 280.0
+    },
+    "one_rss": {
+      "separate": 114.0,
+      "shared": 107.0234375
+    },
+    "one_client_rss": {
+      "separate": 87.46875,
+      "shared": 66.609375
+    },
+    "one_text_bytes": {
+      "separate": 129.4,
+      "shared": 130.4
+    },
+    "both_p50": {
+      "separate": 7.3042704999999994,
+      "shared": 7.404833
+    },
+    "both_p95": {
+      "separate": 15.635271,
+      "shared": 12.825667
+    },
+    "both_p99": {
+      "separate": 20.3003755,
+      "shared": 14.0334795
+    },
+    "both_cpu_ms": {
+      "separate": 465.0000000000001,
+      "shared": 425.0
+    },
+    "both_rss": {
+      "separate": 114.0078125,
+      "shared": 107.0390625
+    },
+    "both_client_rss": {
+      "separate": 88.1171875,
+      "shared": 67.5703125
+    },
+    "both_text_bytes": {
+      "separate": 131.7,
+      "shared": 133.2
+    }
+  },
+  "pairs": [
+    {
+      "separate": {
+        "both": {
+          "deliveries": 80000,
+          "delivery_ms": {
+            "max": 14.779542,
+            "n": 80000,
+            "p50": 6.6743749999999995,
+            "p95": 12.074333,
+            "p99": 13.818667
+          },
+          "last_ms": {
+            "max": 14.779542,
+            "n": 20,
+            "p50": 12.070583,
+            "p95": 14.311917000000001,
+            "p99": 14.779542
+          },
+          "sql": {
+            "read": {
+              "calls": 40,
+              "exec_ms": 0.314914,
+              "hits": 120,
+              "reads": 0,
+              "rows": 40,
+              "wal_bytes": 0
+            },
+            "write": {
+              "calls": 40,
+              "exec_ms": 0.5906659999999999,
+              "hits": 200,
+              "reads": 0,
+              "rows": 40,
+              "wal_bytes": 2840
+            }
+          },
+          "text_bytes": 10556000,
+          "usage": {
+            "generator": {
+              "cpu_pct": 226.3076976122453,
+              "peak_mib": null,
+              "rss_mib": 88.1875
+            },
+            "postgres": null,
+            "seconds": 0.247450708,
+            "server": {
+              "cpu_pct": 173.77198209511693,
+              "peak_mib": null,
+              "rss_mib": 114.015625
+            }
+          }
+        },
+        "join_ms": 104.02870899999999,
+        "joined": {
+          "generator": {
+            "cpu_pct": 138.12186492142018,
+            "peak_mib": null,
+            "rss_mib": 86.4375
+          },
+          "postgres": null,
+          "seconds": 0.10859975,
+          "server": {
+            "cpu_pct": 138.12186492142018,
+            "peak_mib": null,
+            "rss_mib": 113.03125
+          }
+        },
+        "one": {
+          "deliveries": 40000,
+          "delivery_ms": {
+            "max": 7.4115839999999995,
+            "n": 40000,
+            "p50": 3.676084,
+            "p95": 6.269708,
+            "p99": 6.991042
+          },
+          "last_ms": {
+            "max": 7.4115839999999995,
+            "n": 20,
+            "p50": 6.236084,
+            "p95": 7.327375,
+            "p99": 7.4115839999999995
+          },
+          "sql": {
+            "read": {
+              "calls": 20,
+              "exec_ms": 0.20770700000000003,
+              "hits": 60,
+              "reads": 0,
+              "rows": 20,
+              "wal_bytes": 0
+            },
+            "write": {
+              "calls": 20,
+              "exec_ms": 0.49908300000000005,
+              "hits": 100,
+              "reads": 0,
+              "rows": 20,
+              "wal_bytes": 1420
+            }
+          },
+          "text_bytes": 5196000,
+          "usage": {
+            "generator": {
+              "cpu_pct": 199.9193279376542,
+              "peak_mib": null,
+              "rss_mib": 87.53125
+            },
+            "postgres": null,
+            "seconds": 0.130052458,
+            "server": {
+              "cpu_pct": 153.78409841358012,
+              "peak_mib": null,
+              "rss_mib": 114.015625
+            }
+          }
+        },
+        "readers": 2000,
+        "revisions": [
+          42,
+          22
+        ],
+        "rows": 100000,
+        "shared": false,
+        "sockets": 4000,
+        "windows": 4000,
+        "load_ms": 143.39525
+      },
+      "shared": {
+        "both": {
+          "deliveries": 80000,
+          "delivery_ms": {
+            "max": 13.934208,
+            "n": 80000,
+            "p50": 6.697833,
+            "p95": 11.52125,
+            "p99": 12.806417
+          },
+          "last_ms": {
+            "max": 13.934208,
+            "n": 20,
+            "p50": 11.571207999999999,
+            "p95": 13.389750000000001,
+            "p99": 13.934208
+          },
+          "sql": {
+            "read": {
+              "calls": 40,
+              "exec_ms": 0.33817099999999994,
+              "hits": 120,
+              "reads": 0,
+              "rows": 40,
+              "wal_bytes": 0
+            },
+            "write": {
+              "calls": 40,
+              "exec_ms": 0.6406299999999998,
+              "hits": 200,
+              "reads": 0,
+              "rows": 40,
+              "wal_bytes": 2840
+            }
+          },
+          "text_bytes": 10676000,
+          "usage": {
+            "generator": {
+              "cpu_pct": 229.43469897385336,
+              "peak_mib": null,
+              "rss_mib": 67.375
+            },
+            "postgres": null,
+            "seconds": 0.239719625,
+            "server": {
+              "cpu_pct": 158.51851929102594,
+              "peak_mib": null,
+              "rss_mib": 107.15625
+            }
+          }
+        },
+        "join_ms": 64.0555,
+        "joined": {
+          "generator": {
+            "cpu_pct": 134.48324878894473,
+            "peak_mib": null,
+            "rss_mib": 65.640625
+          },
+          "postgres": null,
+          "seconds": 0.066922833,
+          "server": {
+            "cpu_pct": 149.42583198771635,
+            "peak_mib": null,
+            "rss_mib": 106.609375
+          }
+        },
+        "one": {
+          "deliveries": 40000,
+          "delivery_ms": {
+            "max": 9.893959,
+            "n": 40000,
+            "p50": 4.51825,
+            "p95": 8.411375,
+            "p99": 9.38425
+          },
+          "last_ms": {
+            "max": 9.893959,
+            "n": 20,
+            "p50": 8.116416,
+            "p95": 9.828584,
+            "p99": 9.893959
+          },
+          "sql": {
+            "read": {
+              "calls": 20,
+              "exec_ms": 0.22417,
+              "hits": 60,
+              "reads": 0,
+              "rows": 20,
+              "wal_bytes": 0
+            },
+            "write": {
+              "calls": 20,
+              "exec_ms": 0.530372,
+              "hits": 100,
+              "reads": 0,
+              "rows": 20,
+              "wal_bytes": 1420
+            }
+          },
+          "text_bytes": 5276000,
+          "usage": {
+            "generator": {
+              "cpu_pct": 180.47507151688572,
+              "peak_mib": null,
+              "rss_mib": 66.6875
+            },
+            "postgres": null,
+            "seconds": 0.171768875,
+            "server": {
+              "cpu_pct": 163.00974201525162,
+              "peak_mib": null,
+              "rss_mib": 107.15625
+            }
+          }
+        },
+        "readers": 2000,
+        "revisions": [
+          42,
+          22
+        ],
+        "rows": 100000,
+        "shared": true,
+        "sockets": 2000,
+        "windows": 4000,
+        "load_ms": 99.199208
+      }
+    },
+    {
+      "shared": {
+        "both": {
+          "deliveries": 80000,
+          "delivery_ms": {
+            "max": 13.468833,
+            "n": 80000,
+            "p50": 6.262459,
+            "p95": 10.794708,
+            "p99": 11.608541
+          },
+          "last_ms": {
+            "max": 13.468833,
+            "n": 20,
+            "p50": 10.965499999999999,
+            "p95": 11.952417,
+            "p99": 13.468833
+          },
+          "sql": {
+            "read": {
+              "calls": 40,
+              "exec_ms": 0.300083,
+              "hits": 120,
+              "reads": 0,
+              "rows": 40,
+              "wal_bytes": 0
+            },
+            "write": {
+              "calls": 40,
+              "exec_ms": 0.6034989999999999,
+              "hits": 200,
+              "reads": 0,
+              "rows": 40,
+              "wal_bytes": 2840
+            }
+          },
+          "text_bytes": 10596000,
+          "usage": {
+            "generator": {
+              "cpu_pct": 232.5220892519316,
+              "peak_mib": null,
+              "rss_mib": 67.828125
+            },
+            "postgres": null,
+            "seconds": 0.223634667,
+            "server": {
+              "cpu_pct": 160.97683102056806,
+              "peak_mib": null,
+              "rss_mib": 106.921875
+            }
+          }
+        },
+        "join_ms": 62.175833,
+        "joined": {
+          "generator": {
+            "cpu_pct": 138.16209868227898,
+            "peak_mib": null,
+            "rss_mib": 66.0
+          },
+          "postgres": null,
+          "seconds": 0.065140875,
+          "server": {
+            "cpu_pct": 138.16209868227898,
+            "peak_mib": null,
+            "rss_mib": 106.75
+          }
+        },
+        "one": {
+          "deliveries": 40000,
+          "delivery_ms": {
+            "max": 7.5119169999999995,
+            "n": 40000,
+            "p50": 3.73225,
+            "p95": 6.650166,
+            "p99": 7.073
+          },
+          "last_ms": {
+            "max": 7.5119169999999995,
+            "n": 20,
+            "p50": 6.891166,
+            "p95": 7.476584,
+            "p99": 7.5119169999999995
+          },
+          "sql": {
+            "read": {
+              "calls": 20,
+              "exec_ms": 0.195045,
+              "hits": 60,
+              "reads": 0,
+              "rows": 20,
+              "wal_bytes": 0
+            },
+            "write": {
+              "calls": 20,
+              "exec_ms": 0.476124,
+              "hits": 100,
+              "reads": 0,
+              "rows": 20,
+              "wal_bytes": 1420
+            }
+          },
+          "text_bytes": 5116000,
+          "usage": {
+            "generator": {
+              "cpu_pct": 202.8992858669778,
+              "peak_mib": null,
+              "rss_mib": 66.46875
+            },
+            "postgres": null,
+            "seconds": 0.1379995,
+            "server": {
+              "cpu_pct": 159.42086746691112,
+              "peak_mib": null,
+              "rss_mib": 106.890625
+            }
+          }
+        },
+        "readers": 2000,
+        "revisions": [
+          42,
+          22
+        ],
+        "rows": 100000,
+        "shared": true,
+        "sockets": 2000,
+        "windows": 4000,
+        "load_ms": 91.283416
+      },
+      "separate": {
+        "both": {
+          "deliveries": 80000,
+          "delivery_ms": {
+            "max": 13.108917,
+            "n": 80000,
+            "p50": 6.510458,
+            "p95": 11.556583999999999,
+            "p99": 12.413250000000001
+          },
+          "last_ms": {
+            "max": 13.108917,
+            "n": 20,
+            "p50": 11.804542,
+            "p95": 12.7855,
+            "p99": 13.108917
+          },
+          "sql": {
+            "read": {
+              "calls": 40,
+              "exec_ms": 0.33887999999999996,
+              "hits": 120,
+              "reads": 0,
+              "rows": 40,
+              "wal_bytes": 0
+            },
+            "write": {
+              "calls": 40,
+              "exec_ms": 0.565662,
+              "hits": 200,
+              "reads": 0,
+              "rows": 40,
+              "wal_bytes": 2840
+            }
+          },
+          "text_bytes": 10556000,
+          "usage": {
+            "generator": {
+              "cpu_pct": 225.62831186062812,
+              "peak_mib": null,
+              "rss_mib": 87.5625
+            },
+            "postgres": null,
+            "seconds": 0.239331667,
+            "server": {
+              "cpu_pct": 171.3103849312176,
+              "peak_mib": null,
+              "rss_mib": 114.0
+            }
+          }
+        },
+        "join_ms": 143.06329200000002,
+        "joined": {
+          "generator": {
+            "cpu_pct": 122.03796568569024,
+            "peak_mib": null,
+            "rss_mib": 86.40625
+          },
+          "postgres": null,
+          "seconds": 0.147495084,
+          "server": {
+            "cpu_pct": 122.03796568569027,
+            "peak_mib": null,
+            "rss_mib": 113.046875
+          }
+        },
+        "one": {
+          "deliveries": 40000,
+          "delivery_ms": {
+            "max": 7.8248750000000005,
+            "n": 40000,
+            "p50": 3.865542,
+            "p95": 6.789625,
+            "p99": 7.405334000000001
+          },
+          "last_ms": {
+            "max": 7.8248750000000005,
+            "n": 20,
+            "p50": 6.833542,
+            "p95": 7.692375,
+            "p99": 7.8248750000000005
+          },
+          "sql": {
+            "read": {
+              "calls": 20,
+              "exec_ms": 0.21929,
+              "hits": 60,
+              "reads": 0,
+              "rows": 20,
+              "wal_bytes": 0
+            },
+            "write": {
+              "calls": 20,
+              "exec_ms": 0.507167,
+              "hits": 100,
+              "reads": 0,
+              "rows": 20,
+              "wal_bytes": 1420
+            }
+          },
+          "text_bytes": 5196000,
+          "usage": {
+            "generator": {
+              "cpu_pct": 197.5736083939938,
+              "peak_mib": null,
+              "rss_mib": 87.515625
+            },
+            "postgres": null,
+            "seconds": 0.141719333,
+            "server": {
+              "cpu_pct": 162.29260689506634,
+              "peak_mib": null,
+              "rss_mib": 113.984375
+            }
+          }
+        },
+        "readers": 2000,
+        "revisions": [
+          42,
+          22
+        ],
+        "rows": 100000,
+        "shared": false,
+        "sockets": 4000,
+        "windows": 4000,
+        "load_ms": 90.74537500000001
+      }
+    },
+    {
+      "separate": {
+        "both": {
+          "deliveries": 80000,
+          "delivery_ms": {
+            "max": 37.840209,
+            "n": 80000,
+            "p50": 7.934165999999999,
+            "p95": 25.603458999999997,
+            "p99": 30.708917
+          },
+          "last_ms": {
+            "max": 37.840209,
+            "n": 20,
+            "p50": 15.628542,
+            "p95": 30.469709,
+            "p99": 37.840209
+          },
+          "sql": {
+            "read": {
+              "calls": 40,
+              "exec_ms": 0.4954579999999999,
+              "hits": 120,
+              "reads": 0,
+              "rows": 40,
+              "wal_bytes": 0
+            },
+            "write": {
+              "calls": 40,
+              "exec_ms": 0.8099599999999999,
+              "hits": 200,
+              "reads": 0,
+              "rows": 40,
+              "wal_bytes": 2840
+            }
+          },
+          "text_bytes": 10516000,
+          "usage": {
+            "generator": {
+              "cpu_pct": 166.7291706539253,
+              "peak_mib": null,
+              "rss_mib": 88.1875
+            },
+            "postgres": null,
+            "seconds": 0.359865042,
+            "server": {
+              "cpu_pct": 138.9409755449378,
+              "peak_mib": null,
+              "rss_mib": 113.96875
+            }
+          }
+        },
+        "join_ms": 171.68187500000002,
+        "joined": {
+          "generator": {
+            "cpu_pct": 130.55982041508057,
+            "peak_mib": null,
+            "rss_mib": 86.5
+          },
+          "postgres": null,
+          "seconds": 0.176164458,
+          "server": {
+            "cpu_pct": 130.55982041508057,
+            "peak_mib": null,
+            "rss_mib": 113.015625
+          }
+        },
+        "one": {
+          "deliveries": 40000,
+          "delivery_ms": {
+            "max": 9.855042,
+            "n": 40000,
+            "p50": 4.383541999999999,
+            "p95": 8.087083999999999,
+            "p99": 9.146292
+          },
+          "last_ms": {
+            "max": 9.855042,
+            "n": 20,
+            "p50": 7.60325,
+            "p95": 9.676208,
+            "p99": 9.855042
+          },
+          "sql": {
+            "read": {
+              "calls": 20,
+              "exec_ms": 0.26579300000000006,
+              "hits": 60,
+              "reads": 0,
+              "rows": 20,
+              "wal_bytes": 0
+            },
+            "write": {
+              "calls": 20,
+              "exec_ms": 0.540084,
+              "hits": 100,
+              "reads": 0,
+              "rows": 20,
+              "wal_bytes": 1420
+            }
+          },
+          "text_bytes": 5156000,
+          "usage": {
+            "generator": {
+              "cpu_pct": 175.83132687557818,
+              "peak_mib": null,
+              "rss_mib": 87.421875
+            },
+            "postgres": null,
+            "seconds": 0.164930792,
+            "server": {
+              "cpu_pct": 157.64187926775978,
+              "peak_mib": null,
+              "rss_mib": 113.953125
+            }
+          }
+        },
+        "readers": 2000,
+        "revisions": [
+          42,
+          22
+        ],
+        "rows": 100000,
+        "shared": false,
+        "sockets": 4000,
+        "windows": 4000,
+        "load_ms": 98.685042
+      },
+      "shared": {
+        "both": {
+          "deliveries": 80000,
+          "delivery_ms": {
+            "max": 16.064124999999997,
+            "n": 80000,
+            "p50": 8.111833,
+            "p95": 14.130084,
+            "p99": 15.260542000000001
+          },
+          "last_ms": {
+            "max": 16.064124999999997,
+            "n": 20,
+            "p50": 14.410584,
+            "p95": 15.882625,
+            "p99": 16.064124999999997
+          },
+          "sql": {
+            "read": {
+              "calls": 40,
+              "exec_ms": 0.487204,
+              "hits": 120,
+              "reads": 0,
+              "rows": 40,
+              "wal_bytes": 0
+            },
+            "write": {
+              "calls": 40,
+              "exec_ms": 0.829583,
+              "hits": 200,
+              "reads": 0,
+              "rows": 40,
+              "wal_bytes": 2840
+            }
+          },
+          "text_bytes": 10676000,
+          "usage": {
+            "generator": {
+              "cpu_pct": 219.81905509933708,
+              "peak_mib": null,
+              "rss_mib": 67.203125
+            },
+            "postgres": null,
+            "seconds": 0.29569775,
+            "server": {
+              "cpu_pct": 158.9460859949053,
+              "peak_mib": null,
+              "rss_mib": 111.71875
+            }
+          }
+        },
+        "join_ms": 84.80075,
+        "joined": {
+          "generator": {
+            "cpu_pct": 134.92185073427004,
+            "peak_mib": null,
+            "rss_mib": 66.125
+          },
+          "postgres": null,
+          "seconds": 0.088940375,
+          "server": {
+            "cpu_pct": 146.16533829545918,
+            "peak_mib": null,
+            "rss_mib": 107.671875
+          }
+        },
+        "one": {
+          "deliveries": 40000,
+          "delivery_ms": {
+            "max": 11.539083,
+            "n": 40000,
+            "p50": 5.503583,
+            "p95": 9.595166,
+            "p99": 10.76825
+          },
+          "last_ms": {
+            "max": 11.539083,
+            "n": 20,
+            "p50": 9.560417,
+            "p95": 11.083708,
+            "p99": 11.539083
+          },
+          "sql": {
+            "read": {
+              "calls": 20,
+              "exec_ms": 0.28158400000000006,
+              "hits": 60,
+              "reads": 0,
+              "rows": 20,
+              "wal_bytes": 0
+            },
+            "write": {
+              "calls": 20,
+              "exec_ms": 0.548045,
+              "hits": 100,
+              "reads": 0,
+              "rows": 20,
+              "wal_bytes": 1420
+            }
+          },
+          "text_bytes": 5236000,
+          "usage": {
+            "generator": {
+              "cpu_pct": 174.10766167132553,
+              "peak_mib": null,
+              "rss_mib": 67.078125
+            },
+            "postgres": null,
+            "seconds": 0.201025042,
+            "server": {
+              "cpu_pct": 164.15865243296403,
+              "peak_mib": null,
+              "rss_mib": 108.203125
+            }
+          }
+        },
+        "readers": 2000,
+        "revisions": [
+          42,
+          22
+        ],
+        "rows": 100000,
+        "shared": true,
+        "sockets": 2000,
+        "windows": 4000,
+        "load_ms": 101.570667
+      }
+    },
+    {
+      "shared": {
+        "both": {
+          "deliveries": 80000,
+          "delivery_ms": {
+            "max": 19.694959,
+            "n": 80000,
+            "p50": 8.877666,
+            "p95": 16.426667,
+            "p99": 18.241125
+          },
+          "last_ms": {
+            "max": 19.694959,
+            "n": 20,
+            "p50": 15.519917,
+            "p95": 18.774791999999998,
+            "p99": 19.694959
+          },
+          "sql": {
+            "read": {
+              "calls": 40,
+              "exec_ms": 0.5111660000000001,
+              "hits": 120,
+              "reads": 0,
+              "rows": 40,
+              "wal_bytes": 0
+            },
+            "write": {
+              "calls": 40,
+              "exec_ms": 0.835957,
+              "hits": 200,
+              "reads": 0,
+              "rows": 40,
+              "wal_bytes": 2840
+            }
+          },
+          "text_bytes": 10636000,
+          "usage": {
+            "generator": {
+              "cpu_pct": 210.76626136161877,
+              "peak_mib": null,
+              "rss_mib": 67.765625
+            },
+            "postgres": null,
+            "seconds": 0.327376875,
+            "server": {
+              "cpu_pct": 149.67459140172926,
+              "peak_mib": null,
+              "rss_mib": 106.859375
+            }
+          }
+        },
+        "join_ms": 109.61220800000001,
+        "joined": {
+          "generator": {
+            "cpu_pct": 114.05947543608556,
+            "peak_mib": null,
+            "rss_mib": 65.953125
+          },
+          "postgres": null,
+          "seconds": 0.113975625,
+          "server": {
+            "cpu_pct": 105.28566963330975,
+            "peak_mib": null,
+            "rss_mib": 106.734375
+          }
+        },
+        "one": {
+          "deliveries": 40000,
+          "delivery_ms": {
+            "max": 10.918666,
+            "n": 40000,
+            "p50": 4.336208,
+            "p95": 8.423625000000001,
+            "p99": 9.716125000000002
+          },
+          "last_ms": {
+            "max": 10.918666,
+            "n": 20,
+            "p50": 8.167375,
+            "p95": 10.323666000000001,
+            "p99": 10.918666
+          },
+          "sql": {
+            "read": {
+              "calls": 20,
+              "exec_ms": 0.217084,
+              "hits": 60,
+              "reads": 0,
+              "rows": 20,
+              "wal_bytes": 0
+            },
+            "write": {
+              "calls": 20,
+              "exec_ms": 0.4961689999999999,
+              "hits": 100,
+              "reads": 0,
+              "rows": 20,
+              "wal_bytes": 1420
+            }
+          },
+          "text_bytes": 5196000,
+          "usage": {
+            "generator": {
+              "cpu_pct": 190.1416509546778,
+              "peak_mib": null,
+              "rss_mib": 66.53125
+            },
+            "postgres": null,
+            "seconds": 0.168295583,
+            "server": {
+              "cpu_pct": 166.37394458534305,
+              "peak_mib": null,
+              "rss_mib": 106.84375
+            }
+          }
+        },
+        "readers": 2000,
+        "revisions": [
+          42,
+          22
+        ],
+        "rows": 100000,
+        "shared": true,
+        "sockets": 2000,
+        "windows": 4000,
+        "load_ms": 104.070083
+      },
+      "separate": {
+        "both": {
+          "deliveries": 80000,
+          "delivery_ms": {
+            "max": 30.690542,
+            "n": 80000,
+            "p50": 9.964042,
+            "p95": 19.196209,
+            "p99": 26.782084
+          },
+          "last_ms": {
+            "max": 30.690542,
+            "n": 20,
+            "p50": 17.88125,
+            "p95": 27.784459000000002,
+            "p99": 30.690542
+          },
+          "sql": {
+            "read": {
+              "calls": 40,
+              "exec_ms": 0.6295379999999999,
+              "hits": 120,
+              "reads": 0,
+              "rows": 40,
+              "wal_bytes": 0
+            },
+            "write": {
+              "calls": 40,
+              "exec_ms": 0.8945869999999999,
+              "hits": 200,
+              "reads": 0,
+              "rows": 40,
+              "wal_bytes": 2840
+            }
+          },
+          "text_bytes": 10516000,
+          "usage": {
+            "generator": {
+              "cpu_pct": 171.73170375697208,
+              "peak_mib": null,
+              "rss_mib": 88.046875
+            },
+            "postgres": null,
+            "seconds": 0.384320417,
+            "server": {
+              "cpu_pct": 148.31374415374867,
+              "peak_mib": null,
+              "rss_mib": 114.046875
+            }
+          }
+        },
+        "join_ms": 240.481542,
+        "joined": {
+          "generator": {
+            "cpu_pct": 110.10264878101607,
+            "peak_mib": null,
+            "rss_mib": 86.453125
+          },
+          "postgres": null,
+          "seconds": 0.245225708,
+          "server": {
+            "cpu_pct": 93.79114525790258,
+            "peak_mib": null,
+            "rss_mib": 113.0625
+          }
+        },
+        "one": {
+          "deliveries": 40000,
+          "delivery_ms": {
+            "max": 12.367875,
+            "n": 40000,
+            "p50": 5.366917,
+            "p95": 9.785708000000001,
+            "p99": 11.041084
+          },
+          "last_ms": {
+            "max": 12.367875,
+            "n": 20,
+            "p50": 9.728917000000001,
+            "p95": 11.2955,
+            "p99": 12.367875
+          },
+          "sql": {
+            "read": {
+              "calls": 20,
+              "exec_ms": 0.392709,
+              "hits": 60,
+              "reads": 0,
+              "rows": 20,
+              "wal_bytes": 0
+            },
+            "write": {
+              "calls": 20,
+              "exec_ms": 0.718337,
+              "hits": 100,
+              "reads": 0,
+              "rows": 20,
+              "wal_bytes": 1420
+            }
+          },
+          "text_bytes": 5156000,
+          "usage": {
+            "generator": {
+              "cpu_pct": 164.0642872287198,
+              "peak_mib": null,
+              "rss_mib": 87.40625
+            },
+            "postgres": null,
+            "seconds": 0.201140666,
+            "server": {
+              "cpu_pct": 144.17770695857195,
+              "peak_mib": null,
+              "rss_mib": 114.03125
+            }
+          }
+        },
+        "readers": 2000,
+        "revisions": [
+          42,
+          22
+        ],
+        "rows": 100000,
+        "shared": false,
+        "sockets": 4000,
+        "windows": 4000,
+        "load_ms": 122.03729100000001
+      }
+    }
+  ],
+  "equal_sockets_control": {
+    "both": {
+      "deliveries": 40000,
+      "delivery_ms": {
+        "max": 9.049083,
+        "n": 40000,
+        "p50": 4.517958,
+        "p95": 7.834499999999999,
+        "p99": 8.601416
+      },
+      "last_ms": {
+        "max": 9.049083,
+        "n": 20,
+        "p50": 7.9735,
+        "p95": 9.000042,
+        "p99": 9.049083
+      },
+      "sql": {
+        "read": {
+          "calls": 40,
+          "exec_ms": 0.368168,
+          "hits": 120,
+          "reads": 0,
+          "rows": 40,
+          "wal_bytes": 0
+        },
+        "write": {
+          "calls": 40,
+          "exec_ms": 0.6175069999999998,
+          "hits": 200,
+          "reads": 0,
+          "rows": 40,
+          "wal_bytes": 2840
+        }
+      },
+      "text_bytes": 5258000,
+      "usage": {
+        "generator": {
+          "cpu_pct": 197.56490999748397,
+          "peak_mib": null,
+          "rss_mib": 66.671875
+        },
+        "postgres": null,
+        "seconds": 0.161972083,
+        "server": {
+          "cpu_pct": 166.69539281037706,
+          "peak_mib": null,
+          "rss_mib": 106.15625
+        }
+      }
+    },
+    "join_ms": 70.970167,
+    "joined": {
+      "generator": {
+        "cpu_pct": 120.89035748286126,
+        "peak_mib": null,
+        "rss_mib": 65.5625
+      },
+      "postgres": null,
+      "seconds": 0.074447625,
+      "server": {
+        "cpu_pct": 120.89035748286126,
+        "peak_mib": null,
+        "rss_mib": 105.578125
+      }
+    },
+    "one": {
+      "deliveries": 20000,
+      "delivery_ms": {
+        "max": 5.283792,
+        "n": 20000,
+        "p50": 2.452875,
+        "p95": 4.381917,
+        "p99": 4.894458
+      },
+      "last_ms": {
+        "max": 5.283792,
+        "n": 20,
+        "p50": 4.234125,
+        "p95": 5.234083,
+        "p99": 5.283792
+      },
+      "sql": {
+        "read": {
+          "calls": 20,
+          "exec_ms": 0.24795400000000004,
+          "hits": 60,
+          "reads": 0,
+          "rows": 20,
+          "wal_bytes": 0
+        },
+        "write": {
+          "calls": 20,
+          "exec_ms": 0.451832,
+          "hits": 100,
+          "reads": 0,
+          "rows": 20,
+          "wal_bytes": 1420
+        }
+      },
+      "text_bytes": 2578000,
+      "usage": {
+        "generator": {
+          "cpu_pct": 179.5783822825095,
+          "peak_mib": null,
+          "rss_mib": 66.296875
+        },
+        "postgres": null,
+        "seconds": 0.089097584,
+        "server": {
+          "cpu_pct": 145.907435604539,
+          "peak_mib": null,
+          "rss_mib": 106.15625
+        }
+      }
+    },
+    "readers": 1000,
+    "revisions": [
+      42,
+      22
+    ],
+    "rows": 100000,
+    "shared": false,
+    "sockets": 2000,
+    "windows": 2000,
+    "load_ms": 97.363834
+  }
+}
