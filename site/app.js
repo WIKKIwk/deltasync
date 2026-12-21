@@ -1,18 +1,12 @@
 "use strict";
-const engines = [
-  ["delta", "DeltaSync", "#059669"],
-  ["electric", "ElectricSQL", "#596ac9"],
-  ["supabase", "Supabase Realtime", "#bd6c2f"]
-];
+const engines = {delta: "DeltaSync", electric: "ElectricSQL", supabase: "Supabase Realtime"};
 const element = id => document.getElementById(id);
+const controls = [...document.querySelectorAll("#filters select")];
 const metric = element("metric"), change = element("change");
-const buttons = [...document.querySelectorAll("[data-n]")];
 const params = new URLSearchParams(location.search);
-let clients = buttons.some(b => b.dataset.n === params.get("n")) ? params.get("n") : "2000";
-for (const control of [metric, change]) {
-  if ([...control.options].some(o => o.value === params.get(control.id))) {
-    control.value = params.get(control.id);
-  }
+for (const control of controls) {
+  const requested = params.get(control.id);
+  if ([...control.options].some(o => o.value === requested)) control.value = requested;
 }
 const unit = key => {
   if (key.endsWith("_mem") || key === "mib") return "MiB";
@@ -33,61 +27,49 @@ const describe = key => {
   })[key] || "SQL submission to receipt of every required row per reader, including any wait between messages.";
 };
 function show(data) {
+  const clients = element("n").value;
   const key = metric.value;
   const scope = key in data[clients].delta.run ? "run" : change.value;
-  const label = scope === "run" ? "Whole run" : change.selectedOptions[0].text;
   change.disabled = scope === "run";
   change.closest("label").hidden = change.disabled;
-  for (const b of buttons) b.setAttribute("aria-pressed", b.dataset.n === clients);
-  const url = new URL(location.href);
-  url.search = new URLSearchParams({n:clients,metric:key,change:change.value});
-  history.replaceState(null, "", url);
-  element("share").href = url;
-  element("heading").textContent = metric.selectedOptions[0].text + " · " + label;
+  const label = scope === "run" ? "Whole run" : change.selectedOptions[0].text;
+  element("heading").textContent = [metric.selectedOptions[0].text + " (" + unit(key) + ")",
+    label, Number(clients).toLocaleString("en-US") + " subscribers"].join(" · ");
   element("context").textContent = describe(key);
-  const series = engines.map(([id,title,color]) => {
-    const points = data[clients][id][scope][key];
-    return {title, color, points, middle:[...points].sort((a,b)=>a-b)[1]};
-  });
-  const max = Math.max(...series.flatMap(s => s.points));
-  const fmt = n => n.toLocaleString("en-US", {maximumFractionDigits:key === "sql" ? 0 : 3});
-  const suffix = unit(key);
-  const bars = element("bars"), values = element("values");
-  bars.replaceChildren();
+  const values = element("values");
   values.replaceChildren();
-  for (const {title, color, points, middle} of series) {
-    const row = document.createElement("div");
-    row.className = "label";
-    row.textContent = title;
-    const strong = document.createElement("strong");
-    strong.textContent = fmt(middle) + " " + suffix;
-    row.append(strong);
-    const track = document.createElement("div");
-    track.className = "track";
-    track.style.setProperty("--tone",color);
-    const bar = document.createElement("b");
-    bar.style.width = (middle/max*100) + "%";
-    track.append(bar);
-    const tr = values.insertRow();
-    const head = document.createElement("th");
-    head.scope = "row";
-    head.textContent = title;
-    tr.append(head);
-    points.forEach((p, i) => {
-      const dot = document.createElement("i");
-      dot.style.left = (p/max*100) + "%";
-      dot.title = "Trial " + (i+1) + " · " + fmt(p) + " " + suffix;
-      track.append(dot);
-      tr.insertCell().textContent = fmt(p);
-    });
-    bars.append(row, track);
+  const fmt = new Intl.NumberFormat("en-US", {maximumFractionDigits:3});
+  for (const [id, title] of Object.entries(engines)) {
+    const samples = data[clients][id][scope][key];
+    const median = [...samples].sort((a,b)=>a-b)[1];
+    const row = values.insertRow();
+    const heading = document.createElement("th");
+    heading.scope = "row";
+    heading.textContent = title;
+    row.append(heading);
+    for (const value of [...samples, median]) row.insertCell().textContent = fmt.format(value);
   }
+  const url = new URL(location.href);
+  url.search = new URLSearchParams(new FormData(element("filters")));
+  url.hash = "observations";
+  element("share").href = url;
+  return url;
 }
-fetch("data.json").then(r => {
-  if (!r.ok) throw new Error(r.status);
-  return r.json();
+
+fetch("data.json").then(response => {
+  if (!response.ok) throw new Error(response.status);
+  return response.json();
 }).then(data => {
-  for (const b of buttons) b.onclick = () => { clients = b.dataset.n; show(data); };
-  metric.onchange = change.onchange = () => show(data);
   show(data);
-}).catch(() => {element("heading").textContent = "Results unavailable. See the linked report.";});
+  for (const id of ["filters", "estimates", "share"]) element(id).hidden = false;
+  for (const control of controls) {
+    control.onchange = () => history.replaceState(null, "", show(data));
+  }
+  // Preserve links to the original comparison, which used query parameters alone.
+  if (location.hash === "#observations" || (!location.hash && params.has("metric"))) {
+    element("observations").scrollIntoView();
+  }
+}).catch(() => {
+  element("estimates").hidden = false;
+  element("heading").textContent = "Trial estimates unavailable. Download the CSV below.";
+});

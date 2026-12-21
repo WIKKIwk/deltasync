@@ -1,26 +1,24 @@
 # DeltaSync
 
-**Keep an ordered list in sync across Rust, Dart and Flutter.** Load it once, stream changes to fields and order, and resume from a saved cursor after a disconnect.
+DeltaSync maintains an ordered JSON collection across a Rust server and Dart or Flutter clients. A client receives an initial snapshot, applies edits to fields, membership and order, and uses a cursor to resume after disconnection. The PostgreSQL adapter can refresh only the affected rows.
 
-[Apache 2.0](LICENSE) · [Try the parcel queue](#try-the-parcel-queue) · [Explore the benchmarks](https://wikkiwk.github.io/deltasync/) · [Inspect raw data](docs/scale.md) · [Reproduce a result](https://github.com/WIKKIwk/deltasync/issues)
+[Installation](#add-the-rust-library) · [Example](#try-the-parcel-queue) · [API compatibility](docs/api-0.2.md) · [Apache 2.0](LICENSE)
 
-[![SQL to reader p95 for one status change on 100,000 rows with 2,000 warm subscribers](site/cover.svg)](https://wikkiwk.github.io/deltasync/)
+## Incremental synchronization of ordered PostgreSQL views
 
-## Try the comparison
+[Technical report](https://wikkiwk.github.io/deltasync/) · [PDF](https://wikkiwk.github.io/deltasync/deltasync.pdf) · [Methods and data](docs/scale.md) · [Trial estimates (CSV)](site/trials.csv)
 
-In one example, a dispatcher changes the status of a job. In another, 96 jobs change together. [Switch between them](https://wikkiwk.github.io/deltasync/?n=2000&metric=p95&change=batch) to see what batching costs at 100, 1,000 and 2,000 connections.
+We measured how subscriber count affects delivery latency for three self-hosted configurations. Each subscriber followed the same 100,000 rows. The clock started before the writer submitted an SQL update and stopped when a reader received the final message required for that change.
 
-Our self-hosted benchmark checks every expected change across **837,000 deliveries**. Each engine ran the same 30 SQL transactions at each load in three rotated trials. The chart shows the median of three p95 results. The database, service and load generator shared a host. DeltaSync sent grouped edits for the batch while the two row streams delivered individual events.
+[![Logarithmic plot of single-status p95 latency at 100, 1,000 and 2,000 subscribers](site/cover.svg)](https://wikkiwk.github.io/deltasync/#results)
 
-[Method and results](docs/scale.md) · [All trial values (CSV)](site/trials.csv) · [CI run](https://github.com/WIKKIwk/deltasync/actions/runs/50829500207) · [Earlier single-run comparison](docs/peers.md)
+*Figure 1. Single-status delivery latency. Each point is the median of three trial p95 values. Vertical lines give the observed range. The latency axis is logarithmic.*
 
-## What happens when one row changes?
+At 2,000 subscribers the median p95 for a single status change was 17.779 ms for DeltaSync, 109.296 ms for ElectricSQL and 554.586 ms for Supabase Realtime. ElectricSQL transferred the fewest bytes for a priority change. The server, database and clients shared a host. These measurements include client scheduling and exclude initial downloads and rendering.
 
-A dispatcher moves the last job to the front of a 100,000-row queue. DeltaSync sends the new priority and instructions to reuse the existing order. In our [ordered JSON comparison](docs/results.md#ordered-json-comparison), that took **265 bytes** per cached client. Sending the complete array took 4,277,787 bytes. An application that already knew both positions could express the move and priority change in 92 bytes with JSON Patch.
+For the [96-row batch](https://wikkiwk.github.io/deltasync/?n=2000&metric=p95&change=batch#observations), DeltaSync grouped identical edits in one message per subscriber. The other configurations sent individual row events. This difference limits how far the batch results generalize.
 
-In a separate **30-minute loopback test**, 2,000 WebSockets shared one 100,000-row PostgreSQL feed. We verified **7,200,000 deliveries** across 3,600 transactions. From SQL submission to client receipt, p50 was **7.593 ms** and p95 was **16.272 ms**. Clients resumed from a shared snapshot at two updates per second.
-
-[Read the benchmark report](docs/results.md) for the latest 60-second check, latency chart, trade-offs, raw data and reproduction steps.
+Separate experiments cover [ordered JSON encoding](docs/results.md#ordered-json-comparison), [30-minute delivery stability](docs/soak-tail.md) and [checkpoint recovery](docs/dart-initial.md).
 
 ## Integration options
 

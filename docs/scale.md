@@ -1,10 +1,14 @@
-# One change, 2,000 readers
+# Delivery latency for ordered PostgreSQL views
 
-[Explore the charts](https://wikkiwk.github.io/deltasync/) · [Download CSV](../site/trials.csv) · [Raw timings](scale.json.gz) · [Measured run](https://github.com/WIKKIwk/deltasync/actions/runs/50829500207) · [Source revision](https://github.com/WIKKIwk/deltasync/tree/e8272b0/benchmarks/peers)
+[Technical report](https://wikkiwk.github.io/deltasync/) · [PDF](https://wikkiwk.github.io/deltasync/deltasync.pdf) · [Trial estimates](../site/trials.csv) · [Raw timings](scale.json.gz) · [Measured run](https://github.com/WIKKIwk/deltasync/actions/runs/50829500207) · [Source revision](https://github.com/WIKKIwk/deltasync/tree/e8272b0/benchmarks/peers)
 
-**837,000 verified deliveries, 810 measured SQL transactions, 27 cases.** All three systems passed every delivery check and all 27 final scans of 100,000 rows. At 2,000 readers the median single-status p95 was **17.779 ms for DeltaSync**, 109.296 ms for ElectricSQL and 554.586 ms for Supabase Realtime.
+## Experimental design
 
-[![One status change with 2,000 readers, p95 latency](../site/cover.svg)](https://wikkiwk.github.io/deltasync/)
+We compared three delivery protocols at 100, 1,000 and 2,000 subscribers. Each of three jobs ran all nine configurations. Across 810 measured SQL transactions, the driver verified 837,000 deliveries. Each of the 27 final database scans matched the expected 100,000 rows.
+
+![Single-status p95 latency by subscriber count](../site/cover.svg)
+
+*Figure 1. Median and observed range of three p95 estimates for one status update. The vertical axis uses a logarithmic scale. The lines connect measured loads.*
 
 ## Delivery latency in milliseconds
 
@@ -38,7 +42,7 @@ Each job used four vCPUs on Ubuntu 24.04. Jobs 1 and 3 ran on Intel Xeon 6975P-C
 
 ## How to interpret the results
 
-Each cell shows the **median of three trial statistics**. The status, move and batch columns use the nearest-rank 95th percentile across individual readers within one trial. The last column takes p99 across the full mix. We keep the three trials separate so a slow trial stays visible in the [CSV](../site/trials.csv). The dots in the explorer show those individual values. Each bar starts at zero and the scale adjusts to the largest observation in that view.
+Each cell shows the **median of three trial statistics**. The status, move and batch columns use the nearest-rank 95th percentile across individual readers within one trial. The last column takes p99 across the full mix. We keep the three trials separate so a slow trial stays visible in the [CSV](../site/trials.csv). The [supplementary table](https://wikkiwk.github.io/deltasync/#observations) lists the three values for any selected combination of workload, metric and subscriber count.
 
 ### Same work, different protocols
 
