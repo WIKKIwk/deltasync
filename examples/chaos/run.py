@@ -1,4 +1,5 @@
 """Run only against a private, disposable Unix-socket PostgreSQL cluster."""
+import argparse
 import os
 from pathlib import Path
 import resource
@@ -15,7 +16,17 @@ def stop(process):
         process.wait(timeout=10)
 
 
-def run(directory, binary):
+def profile(pid, output, label):
+    # Only inspect our disposable child. Never request allocation contents.
+    with (output / f"{label}.heap").open("w") as f:
+        sp.run(["heap", "--noContent", "--showSizes", "-s", str(pid)],
+               check=True, stdout=f, timeout=15)
+    if label == "cold":
+        with (output / "cold.stacks").open("w") as f:
+            sp.run(["malloc_history", str(pid), "-allBySize", "-fullStacks"], stdout=f, check=True, timeout=15)
+
+
+def run(directory, binary, profile_dir=None):
     data = directory / "data"
     log = directory / "postgres.log"
     server = driver = probe = None
@@ -40,11 +51,17 @@ def run(directory, binary):
             if command == "start":
                 if server is not None:
                     raise RuntimeError("server already running")
-                server = sp.Popen([binary, "serve", directory, port],
+                env = os.environ.copy()
+                if profile_dir and port != "0":
+                    env["MallocStackLogging"] = "1"
+                    env["MallocStackLoggingDirectory"] = str(directory)
+                server = sp.Popen([binary, "serve", directory, port], env=env,
                                   stdout=sp.PIPE, text=True)
                 port = str(int(server.stdout.readline()))
                 reply = port
             elif command in ("cache", "database", "server"):
+                if profile_dir and command in ("cache", "server"):
+                    profile(server.pid, profile_dir, "warm" if command == "cache" else "cold")
                 if command == "cache":
                     probe = sp.Popen(["dart", "run", "tool/chaos.dart", port, directory],
                                      cwd="dart", stdin=sp.PIPE, stdout=sp.PIPE, text=True)
@@ -85,6 +102,12 @@ def interrupted(*_):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile-dir", type=Path, help="new directory for macOS heap and stack reports")
+    profile_dir = parser.parse_args().profile_dir
+    if profile_dir:
+        profile_dir = profile_dir.absolute()
+        profile_dir.mkdir(mode=0o700)
     os.chdir(ROOT)
     for name in list(os.environ):
         if name.startswith("PG") or name == "DATABASE_URL":
@@ -101,4 +124,4 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupted)
     with tempfile.TemporaryDirectory(prefix="ds-chaos-", dir="/tmp") as temp:
         signal.alarm(120)
-        run(Path(temp), binary)
+        run(Path(temp), binary, profile_dir)

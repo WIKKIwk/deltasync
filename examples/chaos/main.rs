@@ -339,8 +339,10 @@ async fn restart(dir: &Path, pool: &PgPool, url: &str, sockets: Vec<Socket>, vie
     let elapsed = start.elapsed();
     verify(pool, &view.rows).await;
     assert_eq!(view.rows[99998], 1);
+    let live = Instant::now();
     edit(pool, 99).await;
     deliver(&mut sockets, view).await;
+    eprintln!("post-restart live_us={}", live.elapsed().as_micros());
     verify(pool, &view.rows).await;
     eprintln!("post-update server_rss_kib={}", request("rss"));
     dart(dir, "server", view);
