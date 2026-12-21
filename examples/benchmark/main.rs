@@ -145,6 +145,7 @@ impl Driver {
             edit.field()
         );
         let mixed = matches!(edit, Edit::Mixed);
+        let batch = std::env::var_os("BENCH_BATCH").is_some();
         let width = if mixed { WIDTH } else { 1 };
         let read_width = if matches!(edit, Edit::History(history::Mode::Full)) {
             history::OWNERS
@@ -185,8 +186,12 @@ impl Driver {
                 .unwrap();
                 assert_eq!(result.rows_affected(), WIDTH as u64);
                 let signals = Instant::now();
-                for key in 1..=WIDTH {
-                    source.notify_id(&mut *tx, key).await.unwrap();
+                if batch {
+                    source.notify_ids(&mut *tx, 1..=WIDTH).await.unwrap();
+                } else {
+                    for key in 1..=WIDTH {
+                        source.notify_id(&mut *tx, key).await.unwrap();
+                    }
                 }
                 publisher.push(signals.elapsed());
                 tx.commit().await.unwrap();
@@ -236,6 +241,7 @@ impl Driver {
         // order on the channel can differ from socket receipt order.
         let phases = mixed.then(|| {
             json!({
+                "publisher_calls_per_update": if batch { 1 } else { WIDTH },
                 "publisher_ms":latency(&mut publisher),
                 "transaction_ms":latency(&mut transaction),
                 "first_client_ms":latency(&mut first_client),

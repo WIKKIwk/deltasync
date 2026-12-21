@@ -130,6 +130,46 @@ impl PgSource {
         self.signal(writer, None).await
     }
 
+    /// Signal several keys (or history owners) in one statement before commit.
+    /// Emits the same payloads as repeated `notify_id` calls so a trigger and
+    /// application writer still deduplicate within the same transaction.
+    /// An empty iterator sends nothing.
+    pub async fn notify_ids<'e>(
+        &self,
+        writer: impl Executor<'e, Database = Postgres>,
+        ids: impl IntoIterator<Item = impl std::fmt::Display>,
+    ) -> Result<(), Error> {
+        let mut ids = ids.into_iter().map(|id| id.to_string()).peekable();
+        if ids.peek().is_none() {
+            return Ok(());
+        }
+        if self.order.is_some() {
+            // Keep the tag and JSON escaping in PostgreSQL, as in signal().
+            // A NULL or overlong hint selects a broad refresh for the group.
+            let keys: Vec<_> = ids.map(|id| keyed_hint(Some(id))).collect();
+            sqlx::query(
+                "SELECT pg_catalog.pg_notify($1, CASE
+                   WHEN pg_catalog.octet_length(tag || hint) < 8000 THEN tag || hint
+                   ELSE tag END
+                 ) FROM (SELECT 'ds2:' || pg_catalog.pg_current_xact_id()::text || ':' AS tag,
+                         pg_catalog.to_json(id)::text AS hint
+                         FROM pg_catalog.unnest($2::text[]) AS keys(id)) AS ds",
+            )
+            .bind(&self.channel)
+            .bind(keys)
+            .execute(writer)
+            .await?;
+        } else {
+            let hints: Vec<_> = ids.map(|id| legacy_hint(Some(id))).collect();
+            sqlx::query("SELECT pg_catalog.pg_notify($1, hint) FROM pg_catalog.unnest($2::text[]) AS ids(hint)")
+                .bind(&self.channel)
+                .bind(hints)
+                .execute(writer)
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn signal<'e>(
         &self,
         writer: impl Executor<'e, Database = Postgres>,
@@ -146,16 +186,13 @@ impl PgSource {
                          pg_catalog.to_json($2::text)::text AS hint) AS ds",
             )
             .bind(&self.channel)
-            .bind(id.filter(|s| !s.contains('\0') && s.len() < 8000))
+            .bind(keyed_hint(id))
             .execute(writer)
             .await?;
         } else {
-            let payload = id
-                .map(|id| Value::String(id).to_string())
-                .unwrap_or_default();
             sqlx::query("SELECT pg_catalog.pg_notify($1, $2)")
                 .bind(&self.channel)
-                .bind(if payload.len() < 8000 { &payload } else { "" })
+                .bind(legacy_hint(id))
                 .execute(writer)
                 .await?;
         }
@@ -177,6 +214,16 @@ impl PgSource {
         self.prepare_rows(&mut rows)?;
         Ok(rows)
     }
+}
+
+fn keyed_hint(id: Option<String>) -> Option<String> {
+    id.filter(|s| !s.contains('\0') && s.len() < 8000)
+}
+
+fn legacy_hint(id: Option<String>) -> String {
+    id.map(|id| Value::String(id).to_string())
+        .filter(|hint| hint.len() < 8000)
+        .unwrap_or_default()
 }
 
 fn normalize_ids(rows: &mut [Value]) {

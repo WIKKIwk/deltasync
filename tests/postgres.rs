@@ -1168,3 +1168,102 @@ async fn projection_runs_once_per_fetched_row_and_fails_closed_on_key_changes() 
         .await
         .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn bulk_hints_match_individual_payloads_and_transaction_boundaries() {
+    use sqlx::{Acquire, Connection};
+    let pool = database().await;
+    let channel = format!("hints_{}", rand::random::<u64>());
+    let mut observer = PgListener::connect_with(&pool).await.unwrap();
+    observer.listen(&channel).await.unwrap();
+    let single = PgSource::new(&channel, "SELECT 1").unwrap();
+    let keyed = PgSource::keyed(&channel, "SELECT 1", "id", None).unwrap();
+    let long = "\\".repeat(4000);
+    let ids = [
+        "001",
+        "x:\"💚",
+        "[1,2]",
+        "5eb40f14-5e51-4fad-ba21-c44eb6435f04",
+        long.as_str(),
+    ];
+    for (source, tagged) in [(&single, false), (&keyed, true)] {
+        let mut tx = pool.begin().await.unwrap();
+        source.notify_ids(&mut *tx, ["rolled back"]).await.unwrap();
+        tx.rollback().await.unwrap();
+        source
+            .notify_ids(&pool, std::iter::empty::<i32>())
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        source.notify_ids(&mut *tx, ids).await.unwrap();
+        source.notify_id(&mut *tx, ids[0]).await.unwrap();
+        if tagged {
+            source
+                .notify_ids(&mut *tx, ["bad\0key", ids[1]])
+                .await
+                .unwrap();
+        }
+        observer.acquire().await.unwrap().ping().await.unwrap();
+        assert!(observer.next_buffered().is_none());
+        tx.commit().await.unwrap();
+        observer.acquire().await.unwrap().ping().await.unwrap();
+        let mut received = Vec::new();
+        while let Some(note) = observer.next_buffered() {
+            let hint = if tagged {
+                keyed_hint(note.payload()).1
+            } else {
+                note.payload()
+            };
+            received.push(hint.to_owned());
+        }
+        let mut expected: Vec<_> = ids[..4].iter().map(|id| json!(id).to_string()).collect();
+        expected.push(String::new());
+        assert_eq!(received, expected);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn bulk_hints_refresh_only_the_requested_keys_without_a_trigger() {
+    let pool = database().await;
+    let table = format!("bulk_{}", rand::random::<u64>());
+    sqlx::raw_sql(&format!(
+        "CREATE TABLE {table}(id int PRIMARY KEY,n integer);
+        INSERT INTO {table} SELECT i,0 FROM generate_series(1,97) i"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let source = PgSource::keyed(&table, &format!("SELECT id,n FROM {table}"), "id", None).unwrap();
+    let feed = source.start(&pool).await.unwrap();
+    let mut changes = feed.subscribe();
+    let cursor = feed.sync(None).cursor;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(&format!("UPDATE {table} SET n=5"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    source
+        .notify_ids(&mut *tx, (1..=96).chain([1, 2]))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    timeout(Duration::from_secs(4), changes.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let msg: Value = serde_json::from_str(&feed.sync(Some(cursor)).text).unwrap();
+    assert_eq!(msg["changes"].as_array().unwrap().len(), 1);
+    let set = msg["changes"][0]["set"].as_object().unwrap();
+    assert_eq!(set.len(), 96);
+    for id in 1..=96 {
+        assert_eq!(set[&id.to_string()]["n"], 5);
+    }
+    assert!(!set.contains_key("97"));
+    drop(feed);
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}
