@@ -20,7 +20,7 @@ The Rust and Dart snippets pin tested Git commits. Git must have read access to 
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "f0ddaf5c0bf88b7bfbbe5bd9979c3634f01cd1bf" }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "0a2bde6af99c39e6ca27b865a360cf1cafbc88d7" }
 axum = "0.8"
 serde_json = "1"
 ```
@@ -50,7 +50,7 @@ Enable `postgres` to use an existing SQLx 0.8 pool. The default build skips SQLx
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "f0ddaf5c0bf88b7bfbbe5bd9979c3634f01cd1bf", features = ["postgres"] }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "0a2bde6af99c39e6ca27b865a360cf1cafbc88d7", features = ["postgres"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
@@ -115,6 +115,53 @@ Older untagged notifications still use timed batching. Mixed versions can do add
 Each started feed holds one PostgreSQL session for `LISTEN` and reads. Share it across clients, leave pool capacity for writes and use a direct or session-pooled connection. Clients receive deltas and may skip intermediate states. For tagged batches exceeding 4,096 distinct IDs or 1 MiB of hint data the adapter reloads the projection. Legacy transactions can span multiple batches. A refresh reads the latest committed state and can include later writes.
 
 The first read must succeed. On a detected gap or failed refresh the feed keeps its last valid snapshot, closes sockets and retries with backoff. It listens again and reloads before accepting reconnects. Monitor `parcels.status()` for `Live`, `Recovering` or `Stopped`. Dropping every handle, route and active socket releases the listener.
+
+### Project changed rows and reuse snapshot bytes
+
+Keyed and history feeds automatically reuse unaffected rows. After a rank
+change the adapter searches the previous order for the affected positions
+and merges only changed ranks. Use `project` for a derived public field or
+to omit private SQL inputs from the feed.
+
+```rust
+use deltasync::postgres::PgSource;
+use serde_json::json;
+
+let source = PgSource::keyed(
+    "parcels_changed",
+    "SELECT id, priority, quantity FROM public.parcels WHERE tenant_id = $1",
+    "priority",
+    Some(100),
+)?.bind(tenant_id)?.project(|row| json!({
+    "id": row["id"],
+    "priority": row["priority"],
+    "available": row["quantity"].as_i64().is_some_and(|n| n > 0)
+}));
+let feed = source.start(&pool).await?;
+```
+
+Use the existing trigger or writer notification setup. No additional
+migration is required. The callback receives a normalized string ID. It
+must preserve that ID and the rank field. For histories, preserve the
+ordered history array and valid event IDs. A failed validation leaves
+the last good view in place and the listener enters recovery.
+
+The mapper must be deterministic and local to one fetched row. Keep access
+checks and membership filtering in scoped SQL. Signal all dependent keys
+if the data for a projection changes, or issue a broad invalidation. A
+keyed refresh projects just the fetched rows, which may include replacements
+in a limited window. Startup, recovery, full invalidations and general
+`PgSource::new` queries project the complete result.
+
+Snapshot reuse is automatic for both manual and PostgreSQL feeds. The first
+`sync(None)` builds an encoded image and row offsets. Later requests for
+the same revision share it. After field edits, the next full snapshot copies
+unchanged byte ranges and serializes only changed rows. A membership or
+order edit also rebuilds the ID index. Each feed can retain one previous
+image and its index until the next snapshot, independently of replay limits.
+Full frames still cost memory and bandwidth proportional to their size.
+Manual `Feed::publish` still accepts a complete ordered list and must
+compare it. See the [projection and snapshot measurements](docs/projection-snapshot.md).
 
 ### Incremental histories
 
@@ -222,7 +269,7 @@ Await `close(clearCache: true)` before switching accounts. It closes the stream,
 
 Run `cargo test --locked --all-targets` and `cargo clippy --locked --all-targets -- -D warnings`. In `dart/` run `dart analyze` and `dart test`. The WebSocket test uses an in-memory HTTP upgrade. The [wire fixture](dart/test/frames.jsonl) comes from [the Rust producer](examples/frames.rs). To regenerate after protocol changes, run `cargo run --quiet --example frames > dart/test/frames.jsonl` at the root, then rerun Dart tests. Epochs are randomized.
 
-Run `cargo test --locked --all-features --all-targets` for local adapter coverage. The thirteen ignored database tests run separately via the manual [PostgreSQL workflow](.github/workflows/postgres.yml) against a disposable PostgreSQL 18 service. One test disconnects its own listener to exercise recovery.
+Run `cargo test --locked --all-features --all-targets` for local adapter coverage. The fourteen ignored database tests run separately via the manual [PostgreSQL workflow](.github/workflows/postgres.yml) against a disposable PostgreSQL 18 service. One test disconnects its own listener to exercise recovery.
 
 The [short benchmark](docs/benchmark.md) measures a 100,000-row feed with 2,000 simultaneous WebSocket clients resuming from a cached snapshot. The report includes CPU, memory, SQL, payload bytes and delivery percentiles.
 
