@@ -3,6 +3,7 @@ mod history;
 mod memory;
 mod metrics;
 mod snapshot;
+mod windows;
 use axum::Router;
 use deltasync::postgres::PgSource;
 use futures_util::{SinkExt, StreamExt, stream};
@@ -430,11 +431,15 @@ async fn main() {
     };
     assert!(mode.is_none() || !snapshot::enabled());
     match std::env::args().nth(1).as_deref() {
+        Some("windows-serve") => windows::serve().await,
+        Some("windows-clients") => timeout(Duration::from_secs(60), windows::run())
+            .await
+            .expect("window benchmark exceeded 60s"),
         Some("serve") => serve(mode).await,
         Some("clients") => timeout(Duration::from_secs(60), run(mode))
             .await
             .expect("load test exceeded 60s"),
-        _ => panic!("expected serve or clients"),
+        _ => panic!("expected serve, clients, windows-serve or windows-clients"),
     }
 }
 
