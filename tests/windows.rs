@@ -298,3 +298,34 @@ async fn queued_ack_precedes_large_fallback_and_both_windows_stay_live() {
     b.publish(vec![]).unwrap();
     assert_eq!(frame(&mut s, 2).await["base"], 0);
 }
+
+#[tokio::test]
+async fn dynamic_registration_preserves_the_original_feed_and_prior_registries() {
+    use deltasync::WindowRegistrationError::{DuplicateName, InvalidName};
+    let original = Feed::new(rows(1)).unwrap();
+    let other = Feed::new(rows(2)).unwrap();
+    let mut w = Windows::new().with("orders", original);
+    let previous = w.clone();
+    for name in [String::new(), " \t".to_owned(), "é".repeat(65)] {
+        assert_eq!(w.try_register(name, other.clone()), Err(InvalidName));
+    }
+    assert_eq!(w.try_register("orders", other.clone()), Err(DuplicateName));
+    let name = "é".repeat(64);
+    w.try_register(&name, other).unwrap();
+
+    let mut socket = connect(&w).await;
+    open(&mut socket, 1, "orders", &Value::Null).await;
+    assert_eq!(frame(&mut socket, 1).await["rows"], json!(rows(1)));
+    open(&mut socket, 2, &name, &Value::Null).await;
+    assert_eq!(frame(&mut socket, 2).await["rows"], json!(rows(2)));
+    let mut previous_socket = connect(&previous).await;
+    open(&mut previous_socket, 1, &name, &Value::Null).await;
+    assert_eq!(read(&mut previous_socket, 1).await, "!denied");
+}
+
+#[test]
+#[should_panic(expected = "duplicate window")]
+fn fixed_registration_still_rejects_duplicates() {
+    let feed = Feed::new(rows(1)).unwrap();
+    Windows::new().with("a", feed.clone()).with("a", feed);
+}

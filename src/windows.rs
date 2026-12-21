@@ -31,6 +31,27 @@ impl From<crate::postgres::PgFeed> for WindowFeed {
     }
 }
 
+/// A window registration failed. Existing registrations are unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WindowRegistrationError {
+    /// The name is blank or longer than 128 UTF-8 bytes.
+    InvalidName,
+    /// The exact name is already registered.
+    DuplicateName,
+}
+
+impl std::fmt::Display for WindowRegistrationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidName => "expected a 1–128 byte window name",
+            Self::DuplicateName => "duplicate window",
+        })
+    }
+}
+
+impl std::error::Error for WindowRegistrationError {}
+
 /// A server-defined allowlist. Every socket can read every registered view.
 /// Authorize before upgrade and use a separate registry for each scope.
 #[derive(Default, Clone)]
@@ -187,21 +208,35 @@ impl Windows {
         Self::default()
     }
 
-    /// Register a fixed Feed or PgFeed. Duplicate and empty names are
-    /// configuration errors, never a silent replacement of another scope.
+    /// Register a fixed feed. Use [Self::try_register] for dynamic configuration.
+    ///
+    /// # Panics
+    /// Panics on a blank, oversized or duplicate name.
     pub fn with(mut self, name: impl Into<String>, feed: impl Into<WindowFeed>) -> Self {
-        let name = name.into();
-        assert!(
-            !name.trim().is_empty() && name.len() <= 128,
-            "expected a 1–128 byte window name"
-        );
-        assert!(
-            Arc::make_mut(&mut self.sources)
-                .insert(name, feed.into())
-                .is_none(),
-            "duplicate window"
-        );
+        self.try_register(name, feed)
+            .unwrap_or_else(|error| panic!("{error}"));
         self
+    }
+
+    /// Add a feed without replacing existing entries. Names are case sensitive
+    /// and are stored verbatim. Previously cloned registries remain unchanged.
+    pub fn try_register(
+        &mut self,
+        name: impl Into<String>,
+        feed: impl Into<WindowFeed>,
+    ) -> Result<(), WindowRegistrationError> {
+        use std::collections::hash_map::Entry;
+        let name = name.into();
+        if name.trim().is_empty() || name.len() > 128 {
+            return Err(WindowRegistrationError::InvalidName);
+        }
+        match Arc::make_mut(&mut self.sources).entry(name) {
+            Entry::Occupied(_) => Err(WindowRegistrationError::DuplicateName),
+            Entry::Vacant(slot) => {
+                slot.insert(feed.into());
+                Ok(())
+            }
+        }
     }
 
     /// Mount behind the application's authorization middleware.

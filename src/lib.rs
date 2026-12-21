@@ -16,7 +16,7 @@ pub use transport::DeltaUpgrade;
 #[cfg(feature = "axum")]
 mod windows;
 #[cfg(feature = "axum")]
-pub use windows::{WindowFeed, Windows};
+pub use windows::{WindowFeed, WindowRegistrationError, Windows};
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
