@@ -345,7 +345,7 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
             view.rows.insert(id, row);
         }
         if change != json!({}) {
-            feed.record(&mut state, change);
+            feed.record(state, change);
         }
         Ok(())
     }

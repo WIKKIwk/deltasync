@@ -18,7 +18,7 @@ use serde_json::{
 };
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 use tokio::sync::watch;
@@ -221,16 +221,17 @@ impl Feed {
             snapshot.before_replace(view, &change);
         }
         *view = next;
-        Ok(self.record(&mut state, change))
+        Ok(self.record(state, change))
     }
 
-    fn record(&self, state: &mut State, change: Value) -> Cursor {
+    fn record(&self, mut state: MutexGuard<'_, State>, change: Value) -> Cursor {
         #[cfg(feature = "axum")]
         {
             state.socket_frame = None;
         }
-        if let Some(snapshot) = &mut state.snapshot {
-            snapshot.invalidate(&state.view, &change);
+        let State { view, snapshot, .. } = &mut *state;
+        if let Some(snapshot) = snapshot {
+            snapshot.invalidate(view, &change);
         }
         let change = to_raw_value(&change).unwrap();
         state.cursor.rev += 1;
@@ -242,7 +243,12 @@ impl Feed {
             change,
         });
         state.trim();
-        self.updates.send_replace(cursor);
+        // Keep publications ordered by taking the watch write lock before
+        // releasing the feed. Wake subscribers only after they can read it.
+        self.updates.send_modify(move |latest| {
+            *latest = cursor;
+            drop(state);
+        });
         cursor
     }
 
@@ -302,5 +308,69 @@ impl State {
         let State { snapshot, view, .. } = self;
         let text = snapshot::Snapshot::render(snapshot, view, cursor);
         Frame { cursor, text }
+    }
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+    use std::{
+        future::Future,
+        sync::atomic::{AtomicBool, Ordering},
+        task::{Context, Wake, Waker},
+    };
+
+    struct Reader {
+        feed: Feed,
+        ready: AtomicBool,
+    }
+
+    impl Wake for Reader {
+        fn wake(self: Arc<Self>) {
+            let state = self
+                .feed
+                .state
+                .try_lock()
+                .expect("subscriber woke while the feed was locked");
+            assert_eq!(state.cursor.rev, 1);
+            self.ready.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn publication_unlocks_before_waking_readers() {
+        let feed = Feed::new(vec![]).unwrap();
+        let reader = Arc::new(Reader {
+            feed: feed.clone(),
+            ready: AtomicBool::new(false),
+        });
+        let waker = Waker::from(reader.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut rx = feed.subscribe();
+        let mut changed = std::pin::pin!(rx.changed());
+        assert!(changed.as_mut().poll(&mut cx).is_pending());
+        feed.publish(vec![json!({"id":"x"})]).unwrap();
+        assert!(reader.ready.load(Ordering::SeqCst));
+        assert!(changed.as_mut().poll(&mut cx).is_ready());
+    }
+
+    #[test]
+    fn simultaneous_publishers_leave_watch_at_the_latest_committed_revision() {
+        let feed = Feed::new(vec![]).unwrap();
+        let watch = feed.subscribe();
+        std::thread::scope(|scope| {
+            for writer in 0..4 {
+                let feed = feed.clone();
+                scope.spawn(move || {
+                    for n in 0..64 {
+                        feed.publish(vec![json!({"id":"x","writer":writer,"n":n})])
+                            .unwrap();
+                    }
+                });
+            }
+        });
+        let latest = feed.sync(None).cursor;
+        assert_eq!(latest.rev, 256);
+        assert_eq!(*watch.borrow(), latest);
     }
 }
