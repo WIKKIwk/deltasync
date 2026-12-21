@@ -1,6 +1,7 @@
 //! Short, closed-loop benchmark. Run via the disposable benchmark workflow.
 mod history;
 mod metrics;
+mod snapshot;
 use axum::Router;
 use deltasync::postgres::PgSource;
 use futures_util::{SinkExt, StreamExt, stream};
@@ -51,6 +52,11 @@ async fn serve(mode: Option<history::Mode>) {
     let start = Instant::now();
     let feed = source.start(&pool).await.unwrap();
     let app = Router::new().route("/orders", feed.route());
+    let app = if snapshot::enabled() {
+        snapshot::mount(app, feed)
+    } else {
+        app
+    };
     let listener = TcpListener::bind(ADDR).await.unwrap();
     println!(
         "BENCH_READY load_ms={}",
@@ -123,6 +129,7 @@ struct Driver {
     resources: Resources,
     rx: mpsc::Receiver<Delivery>,
     revision: usize,
+    probe: Option<snapshot::Probe>,
 }
 
 impl Driver {
@@ -145,6 +152,7 @@ impl Driver {
         monitor.listen("bench_changes").await.unwrap();
         let mut samples = Vec::with_capacity(rounds * CLIENTS);
         let mut last = Vec::new();
+        let mut snapshots = Vec::new();
         let mut bytes = 0usize;
         let mut seen = vec![0; CLIENTS];
         metrics::reset(&self.db).await;
@@ -191,6 +199,9 @@ impl Driver {
                 bytes += msg.bytes;
             }
             last.push(worst);
+            if let Some(probe) = &mut self.probe {
+                snapshots.push(probe.check(edit, step, self.revision).await);
+            }
         }
         let after = self.resources.sample();
         let usage = before.report(&after);
@@ -203,7 +214,8 @@ impl Driver {
         if mixed {
             tokio::time::sleep(Duration::from_millis(75)).await;
         }
-        json!({"updates":rounds,"width":width,"notifications":notifications,"deliveries":samples.len(),"json_bytes":bytes,
+        let snapshot_ms = (!snapshots.is_empty()).then(|| latency(&mut snapshots));
+        json!({"snapshot_ms":snapshot_ms,"updates":rounds,"width":width,"notifications":notifications,"deliveries":samples.len(),"json_bytes":bytes,
             "delivery_ms":latency(&mut samples),"last_client_ms":latency(&mut last),
             "usage":usage,"sql":metrics::statements(&self.db,rounds,width,read_width).await})
     }
@@ -289,6 +301,11 @@ async fn run(mode: Option<history::Mode>) {
         resources,
         rx,
         revision: 0,
+        probe: if snapshot::enabled() {
+            Some(snapshot::Probe::connect(&cursor).await)
+        } else {
+            None
+        },
     };
     if let Some(mode) = mode {
         let _ = driver.measure(Edit::History(mode), 2, 0).await;
@@ -296,6 +313,16 @@ async fn run(mode: Option<history::Mode>) {
         let result = json!({"history":history,"rows":ROWS,"clients":CLIENTS,"owners":history::OWNERS,
             "cold_ms":cold_ms,"cold_json_bytes":size,"join":joined,"hello_bytes":hello.len()*CLIENTS,
             "ack_bytes":ack_bytes});
+        println!("BENCH_RESULT {result}");
+        return;
+    }
+    if driver.probe.is_some() {
+        let _ = driver.measure(Edit::Status, 2, 0).await;
+        let status = driver.measure(Edit::Status, 10, 2).await;
+        let reorder = driver.measure(Edit::Move, 5, 0).await;
+        let mixed = driver.measure(Edit::Mixed, 5, 0).await;
+        let result = json!({"rows":ROWS,"clients":CLIENTS,"cold_ms":cold_ms,"cold_json_bytes":size,
+            "status":status,"reorder":reorder,"mixed":mixed});
         println!("BENCH_RESULT {result}");
         return;
     }
@@ -317,6 +344,7 @@ async fn main() {
         Ok("incremental") => Some(history::Mode::Incremental),
         _ => panic!("invalid BENCH_HISTORY"),
     };
+    assert!(mode.is_none() || !snapshot::enabled());
     match std::env::args().nth(1).as_deref() {
         Some("serve") => serve(mode).await,
         Some("clients") => timeout(Duration::from_secs(60), run(mode))
