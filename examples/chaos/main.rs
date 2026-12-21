@@ -260,6 +260,20 @@ async fn catch_up(ws: &mut Socket, history: &[Value]) {
     }
 }
 
+// Inject an abrupt network loss *only* after the load sockets have passed
+// the delivery barrier. A normal client FIN here would leave a second wave
+// of ephemeral ports in TIME_WAIT. Never use this for live traffic or for
+// cleanup of successful sessions.
+fn cut_network(sockets: impl IntoIterator<Item = Socket>) {
+    for socket in sockets {
+        let MaybeTlsStream::Plain(tcp) = socket.get_ref() else {
+            unreachable!("chaos endpoints are loopback ws://")
+        };
+        tcp.set_zero_linger().unwrap();
+        drop(socket);
+    }
+}
+
 async fn disconnected(sockets: Vec<Socket>) {
     assert_eq!(sockets.len(), CLIENTS);
     stream::iter(sockets)
@@ -360,6 +374,10 @@ async fn restart(dir: &Path, pool: &PgPool, url: &str, sockets: Vec<Socket>, vie
     verify(pool, &view.rows).await;
     eprintln!("post-update server_rss_kib={}", request("rss"));
     dart(dir, "server", view);
+    // Finish on the listener side. Otherwise dropping 2,000 live clients
+    // here ties up 2,000 more ephemeral source ports in TIME_WAIT per run.
+    request("kill");
+    disconnected(sockets).await;
     eprintln!(
         "server restart ready_ms={} fresh_snapshots={CLIENTS} total_ms={} live=ok",
         ready.as_millis(),
@@ -419,8 +437,7 @@ async fn run(dir: &Path, pool: PgPool) {
 
     let mut probe = open(&url, &json!({"v":1,"cursor":view.cursor}).to_string()).await;
     view.apply(&read(&mut probe).await, 0);
-    drop(slow);
-    drop(sockets);
+    cut_network(slow.into_iter().chain(sockets));
     edit(&pool, 42).await;
     // Wait for the commit to be published before timing the reconnect burst.
     let barrier = read(&mut probe).await;
