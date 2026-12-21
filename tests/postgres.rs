@@ -1089,3 +1089,82 @@ async fn history_manual_writer_recovers_from_duplicate_events_without_a_new_hint
         .await
         .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires disposable deltasync_test PostgreSQL"]
+async fn projection_runs_once_per_fetched_row_and_fails_closed_on_key_changes() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let pool = database().await;
+    let table = format!("project_{}", rand::random::<u64>());
+    sqlx::raw_sql(&format!(
+        "CREATE TABLE {table}(id int PRIMARY KEY, rank int, qty int, tenant int);
+      INSERT INTO {table} SELECT i,i,1,1 FROM generate_series(1,300) i;
+      INSERT INTO {table} VALUES (301,0,3,2)"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    let source = PgSource::keyed(
+        &table,
+        &format!("SELECT id,rank,qty FROM {table} WHERE tenant=$1"),
+        "rank",
+        None,
+    )
+    .unwrap()
+    .bind(1i32)
+    .unwrap();
+    let mapped = source.clone().project(move |row| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        json!({"id":row["id"],"rank":row["rank"],"total":row["qty"].as_i64().unwrap()*5})
+    });
+    mapped
+        .install_trigger(&pool, "public", &table)
+        .await
+        .unwrap();
+    let feed = mapped.start(&pool).await.unwrap();
+    assert_eq!(count.load(Ordering::Relaxed), 300);
+    let mut updates = feed.subscribe();
+    let before = feed.sync(None);
+    assert!(!before.text.contains("qty"));
+    sqlx::query(&format!("UPDATE {table} SET qty=8 WHERE id IN (7,301)"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(3), updates.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(count.load(Ordering::Relaxed), 301);
+    let frame: Value = serde_json::from_str(&feed.sync(Some(before.cursor)).text).unwrap();
+    assert_eq!(frame["changes"], json!([{"set":{"7":{"total":40}}}]));
+    sqlx::query(&format!("UPDATE {table} SET rank=-1 WHERE id=299"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(3), updates.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(count.load(Ordering::Relaxed), 302);
+    let current: Value = serde_json::from_str(&feed.sync(None).text).unwrap();
+    assert_eq!(current["rows"][0]["id"], "299");
+    assert_eq!(current["rows"], json!(mapped.load(&pool).await.unwrap()));
+    for field in ["id", "rank"] {
+        let invalid = source.clone().project(move |input| {
+            let mut row = input.clone();
+            row[field] = Value::Null;
+            row
+        });
+        assert!(invalid.start(&pool).await.is_err());
+    }
+    drop(feed);
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}

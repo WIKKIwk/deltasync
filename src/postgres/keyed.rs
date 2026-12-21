@@ -1,6 +1,6 @@
 //! A keyed projection has one row per id and a stable
 //! sort key. Only this listener writes its feed, including during recovery.
-use super::{Error, PgSource, id::Kind, normalize_ids, trigger::quote};
+use super::{Error, PgSource, id::Kind, trigger::quote};
 use crate::{Feed, View};
 use serde_json::{Value, json, value::to_raw_value};
 use sqlx::{Arguments, Executor, Postgres};
@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 #[derive(Clone)]
 pub(super) struct Order {
     pub(super) kind: Option<Kind>,
-    column: String,
+    pub(super) column: String,
     limit: Option<usize>,
 }
 
@@ -136,12 +136,12 @@ impl Order {
     ) -> Result<(), Error> {
         loop {
             let edge = self.boundary(feed, ids);
-            let rows = self.fetch(source, &mut *db, edge, ids).await?;
+            let mut rows = self.fetch(source, &mut *db, edge, ids).await?;
             if self.limit.is_some() && Self::include_moved(feed, ids, &rows) {
                 continue;
             }
-            source.validate_history(&rows)?;
-            return self.apply(feed, ids, rows);
+            source.prepare_rows(&mut rows)?;
+            return self.apply_view(feed, ids, View::build(rows)?);
         }
     }
 
@@ -223,15 +223,57 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
         Ok(rows)
     }
 
-    fn apply(
+    // Locate old and new positions in the still-sorted baseline. Only the
+    // changed ranks are sorted. Consecutive untouched IDs stay in order.
+    fn merged_ids(&self, view: &View, patch: &View, removed: &BTreeSet<String>) -> Vec<String> {
+        let locate = |row: &Value| {
+            let key = self.sort_key(row);
+            view.ids
+                .partition_point(|id| self.sort_key(&view.rows[id]) < key)
+        };
+        let mut deletes = Vec::new();
+        for id in removed {
+            deletes.push(locate(&view.rows[id]));
+        }
+        let mut inserts = Vec::new();
+        for (id, row) in &patch.rows {
+            if let Some(old) = view.rows.get(id) {
+                if old[&self.column] == row[&self.column] {
+                    continue;
+                }
+                deletes.push(locate(old));
+            }
+            inserts.push((self.sort_key(row), id));
+        }
+        inserts.sort_unstable_by_key(|&(key, _)| key);
+        deletes.sort_unstable();
+        let mut cuts = deletes.into_iter().peekable();
+        let mut next = Vec::with_capacity(view.ids.len() + inserts.len() - cuts.len());
+        let mut from = 0;
+        for (_, id) in inserts {
+            let at = locate(&patch.rows[id]);
+            while let Some(cut) = cuts.next_if(|&cut| cut < at) {
+                next.extend_from_slice(&view.ids[from..cut]);
+                from = cut + 1;
+            }
+            next.extend_from_slice(&view.ids[from..at]);
+            next.push(id.clone());
+            from = at;
+        }
+        for cut in cuts {
+            next.extend_from_slice(&view.ids[from..cut]);
+            from = cut + 1;
+        }
+        next.extend_from_slice(&view.ids[from..]);
+        next
+    }
+
+    fn apply_view(
         &self,
         feed: &Feed,
         ids: &BTreeSet<String>,
-        mut rows: Vec<Value>,
+        mut patch: View,
     ) -> Result<(), Error> {
-        self.validate(&rows)?;
-        normalize_ids(&mut rows);
-        let mut patch = View::build(rows)?;
         let mut state = feed.state.lock().unwrap();
         let view = &mut state.view;
         let mut change = json!({});
@@ -249,17 +291,7 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
                 .iter()
                 .any(|(id, row)| view.rows.get(id).is_none_or(|old| old[rank] != row[rank]))
         {
-            let mut order: Vec<_> = view
-                .ids
-                .iter()
-                .filter(|id| !removed.contains(*id) && !patch.rows.contains_key(*id))
-                .cloned()
-                .collect();
-            order.append(&mut patch.ids);
-            order.sort_by_cached_key(|id| {
-                let row = patch.rows.get(id).unwrap_or_else(|| &view.rows[id]);
-                self.sort_key(row)
-            });
+            let mut order = self.merged_ids(view, &patch, &removed);
             if let Some(limit) = self.limit {
                 for id in order.drain(limit.min(order.len())..) {
                     patch.rows.remove(&id);
@@ -291,6 +323,20 @@ WHERE ${count} > (SELECT count(*) FROM ds_changed)
 #[cfg(test)]
 mod tests {
     use super::*;
+    impl Order {
+        fn apply(
+            &self,
+            feed: &Feed,
+            ids: &BTreeSet<String>,
+            mut rows: Vec<Value>,
+        ) -> Result<(), Error> {
+            let mut source = PgSource::new("test", "SELECT 1")?;
+            source.order = Some(self.clone());
+            source.prepare_rows(&mut rows)?;
+            self.apply_view(feed, ids, View::build(rows)?)
+        }
+    }
+
     fn row(id: i64, rank: i64) -> Value {
         json!({"id":id,"priority":rank})
     }
@@ -410,5 +456,39 @@ mod tests {
         check(&[3], vec![row(10, 2)], &["2", "10"]);
         check(&[10, 2], vec![], &[]);
         assert!(PgSource::keyed("x", "SELECT 1", "priority", Some(0)).is_err());
+    }
+
+    #[test]
+    fn incremental_order_matches_full_sort_with_ties_inserts_moves_and_deletes() {
+        let mut order = order();
+        order.limit = None;
+        let feed = Feed::new(vec![]).unwrap();
+        let mut expected = std::collections::BTreeMap::new();
+        for step in 0..120 {
+            let mut ids = BTreeSet::new();
+            let mut rows = Vec::new();
+            for i in 0..17 {
+                let id = (step * 23 + i * 7) % 83;
+                ids.insert(id.to_string());
+                if (i + step) % 5 == 0 {
+                    expected.remove(&id);
+                } else {
+                    let rank = (step * 13 + id * 3) % 11 - 5;
+                    expected.insert(id, rank);
+                    rows.push(row(id, rank));
+                }
+            }
+            order.apply(&feed, &ids, rows).unwrap();
+            let mut sorted = expected
+                .iter()
+                .map(|(&id, &rank)| (rank, id))
+                .collect::<Vec<_>>();
+            sorted.sort_unstable();
+            let expected_ids = sorted
+                .iter()
+                .map(|(_, id)| id.to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(feed.state.lock().unwrap().view.ids, expected_ids);
+        }
     }
 }

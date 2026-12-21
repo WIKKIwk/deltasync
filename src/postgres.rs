@@ -34,12 +34,15 @@ pub enum Error {
     Row(#[from] InvalidRow),
 }
 
+type Projector = std::sync::Arc<dyn Fn(&Value) -> Value + Send + Sync>;
+
 /// A fixed SQL projection and its notification channel. Nothing is installed
 /// in the database at construction time.
 #[derive(Clone)]
 pub struct PgSource {
     channel: String,
     select: String,
+    projector: Option<Projector>,
     order: Option<keyed::Order>,
     history_owner: Option<String>,
     args: PgArguments,
@@ -65,11 +68,45 @@ impl PgSource {
         Ok(Self {
             channel: channel.into(),
             select: select.into(),
+            projector: None,
             order: None,
             history_owner: None,
             args: PgArguments::default(),
             params: Vec::new(),
         })
+    }
+
+    /// Map each normalized input row to its public representation. Keep the
+    /// string ID and any order column intact. Use a deterministic row-local
+    /// function: a keyed refresh runs it only for fetched rows. A general
+    /// source, startup or recovery projects the complete SELECT result.
+    pub fn project(mut self, f: impl Fn(&Value) -> Value + Send + Sync + 'static) -> Self {
+        self.projector = Some(std::sync::Arc::new(f));
+        self
+    }
+
+    fn prepare_rows(&self, rows: &mut [Value]) -> Result<(), Error> {
+        if let Some(order) = &self.order {
+            order.validate(rows)?;
+            self.validate_history(rows)?;
+        }
+        normalize_ids(rows);
+        if let Some(project) = &self.projector {
+            for row in rows.iter_mut() {
+                let projected = project(row);
+                if !row["id"].is_string() || projected.get("id") != row.get("id") {
+                    return Err(Error::Key("projection.id".into()));
+                }
+                if let Some(order) = &self.order
+                    && projected.get(&order.column) != row.get(&order.column)
+                {
+                    return Err(Error::Key(order.column.clone()));
+                }
+                *row = projected;
+            }
+            self.validate_history(rows)?;
+        }
+        Ok(())
     }
 
     /// Bind a value to the next positional parameter ($1, $2, ...).
@@ -137,11 +174,7 @@ impl PgSource {
         let mut rows = sqlx::query_scalar_with::<_, Value, _>(&sql, self.args.clone())
             .fetch_all(db)
             .await?;
-        if let Some(order) = &self.order {
-            order.validate(&rows)?;
-            self.validate_history(&rows)?;
-        }
-        normalize_ids(&mut rows);
+        self.prepare_rows(&mut rows)?;
         Ok(rows)
     }
 }
