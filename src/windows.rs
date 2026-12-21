@@ -4,8 +4,9 @@ use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
     routing::{MethodRouter, get},
 };
+use futures_util::{Stream, stream};
 use serde::Deserialize;
-use std::{collections::HashMap, future::poll_fn, sync::Arc, task::Poll, time::Duration};
+use std::{collections::HashMap, future::poll_fn, pin::Pin, sync::Arc, task::Poll, time::Duration};
 use tokio::{
     sync::watch,
     time::{Instant, interval_at, timeout},
@@ -63,24 +64,56 @@ struct Active<'a> {
     feed: &'a Feed,
     cursor: Option<Cursor>,
     set_many: bool,
+    updates: Pin<Box<dyn Stream<Item = Cursor> + Send>>,
+}
+
+// Each subscription owns one pinned stream. A change on another window,
+// an incoming command or a heartbeat leaves its pending waits registered.
+struct Signals {
     changes: watch::Receiver<Cursor>,
     #[cfg(feature = "postgres")]
     status: Option<watch::Receiver<crate::postgres::Status>>,
 }
 
+impl Signals {
+    fn live(&self) -> bool {
+        #[cfg(feature = "postgres")]
+        if let Some(status) = &self.status {
+            return matches!(status.has_changed(), Ok(false))
+                && matches!(*status.borrow(), crate::postgres::Status::Live);
+        }
+        true
+    }
+
+    async fn next(mut self) -> Option<(Cursor, Self)> {
+        #[cfg(feature = "postgres")]
+        if let Some(status) = &mut self.status {
+            tokio::select! {
+                biased;
+                _ = status.changed() => return None,
+                ready = self.changes.changed() => ready.ok()?,
+            }
+        } else {
+            self.changes.changed().await.ok()?;
+        }
+        #[cfg(not(feature = "postgres"))]
+        self.changes.changed().await.ok()?;
+        if !self.live() {
+            return None;
+        }
+        let cursor = *self.changes.borrow_and_update();
+        Some((cursor, self))
+    }
+}
+
 impl<'a> Active<'a> {
-    fn new(source: &'a WindowFeed, name: String, cmd: Command) -> Self {
+    fn new(source: &'a WindowFeed, name: String, cmd: Command) -> Option<Self> {
         let feed = match source {
             WindowFeed::Memory(feed) => feed,
             #[cfg(feature = "postgres")]
             WindowFeed::Postgres(pg) => &pg.feed,
         };
-        Self {
-            id: cmd.id,
-            name,
-            feed,
-            cursor: cmd.cursor,
-            set_many: cmd.set_many,
+        let signals = Signals {
             changes: feed.subscribe(),
             #[cfg(feature = "postgres")]
             status: match source {
@@ -91,42 +124,27 @@ impl<'a> Active<'a> {
                     Some(status)
                 }
             },
+        };
+        if !signals.live() {
+            return None;
         }
-    }
-
-    fn live(&self) -> bool {
-        #[cfg(feature = "postgres")]
-        if let Some(status) = &self.status {
-            return matches!(status.has_changed(), Ok(false))
-                && matches!(*status.borrow(), crate::postgres::Status::Live);
-        }
-        true
-    }
-
-    async fn changed(&mut self) -> bool {
-        #[cfg(feature = "postgres")]
-        if let Some(status) = &mut self.status {
-            return tokio::select! {
-                biased;
-                _=status.changed()=>false,
-                ready=self.changes.changed()=>ready.is_ok(),
-            };
-        }
-        self.changes.changed().await.is_ok()
+        Some(Self {
+            id: cmd.id,
+            name,
+            feed,
+            cursor: cmd.cursor,
+            set_many: cmd.set_many,
+            updates: Box::pin(stream::unfold(signals, Signals::next)),
+        })
     }
 }
 
-// Watch waits are cancellation safe. No per-window task or queued snapshots.
-// Moving the last served window to the back keeps busy peers from starving it.
-async fn ready(active: &mut [Active<'_>]) -> (usize, bool) {
-    let mut waits: Vec<_> = active
-        .iter_mut()
-        .map(|slot| Box::pin(slot.changed()))
-        .collect();
+// The caller rotates a ready slot to the back to preserve fairness.
+async fn ready(active: &mut [Active<'_>]) -> (usize, Option<Cursor>) {
     poll_fn(|cx| {
-        for (i, wait) in waits.iter_mut().enumerate() {
-            if let Poll::Ready(ok) = wait.as_mut().poll(cx) {
-                return Poll::Ready((i, ok));
+        for (i, slot) in active.iter_mut().enumerate() {
+            if let Poll::Ready(cursor) = slot.updates.as_mut().poll_next(cx) {
+                return Poll::Ready((i, cursor));
             }
         }
         Poll::Pending
@@ -170,7 +188,7 @@ impl Windows {
 
     /// For per-account routing, build an authorized registry in the handler.
     pub async fn serve(self, mut socket: WebSocket) {
-        let mut active = Vec::<Active>::new();
+        let mut active = Vec::<Active>::with_capacity(2);
         let mut last = 0;
         let mut first = match timeout(Duration::from_secs(10), socket.recv()).await {
             Ok(Some(Ok(Message::Text(text)))) => Some(text),
@@ -184,13 +202,13 @@ impl Windows {
                 text
             } else {
                 tokio::select! {
-                    (i,ok)=ready(&mut active), if !active.is_empty()=>{
+                    (i,update)=ready(&mut active), if !active.is_empty()=>{
                         let mut slot=active.remove(i);
-                        if !ok || !slot.live(){
+                        if update.is_none(){
                             if !reply(&mut socket,slot.id,"!unavailable").await{return}
                             continue;
                         }
-                        if Some(*slot.changes.borrow_and_update())!=slot.cursor {
+                        if update!=slot.cursor {
                             let (next,frame)=slot.feed.socket_frame(slot.cursor,slot.set_many);
                             if !reply(&mut socket,slot.id,frame.as_str()).await{return}
                             slot.cursor=Some(next);
@@ -243,13 +261,12 @@ impl Windows {
                         }
                         continue;
                     }
-                    let mut slot = Active::new(source, name, cmd);
-                    if !slot.live() {
+                    let Some(mut slot) = Active::new(source, name, cmd) else {
                         if !reply(&mut socket, id, "!unavailable").await {
                             return;
                         }
                         continue;
-                    }
+                    };
                     let (next, frame) = slot.feed.socket_frame(slot.cursor, slot.set_many);
                     if !reply(&mut socket, id, frame.as_str()).await {
                         return;

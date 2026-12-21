@@ -7,10 +7,11 @@ publish = false
 
 [features]
 default = ["axum"]
-axum = ["dep:axum"]
+axum = ["dep:axum", "dep:futures-util"]
 postgres = ["dep:sqlx", "dep:thiserror", "tokio/rt"]
 
 [dependencies]
+futures-util = { version = "0.3", default-features = false, optional = true }
 indexmap = "2"
 sqlx = { version = "0.8.6", optional = true, default-features = false, features = ["runtime-tokio", "postgres", "json", "uuid", "tls-rustls-ring"] }
 thiserror = { version = "2", optional = true }

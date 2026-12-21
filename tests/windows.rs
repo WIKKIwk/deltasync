@@ -135,3 +135,56 @@ async fn losing_a_database_listener_leaves_other_windows_live() {
     b.publish(rows(5)).unwrap();
     assert_eq!(frame(&mut s, 2).await["cursor"]["rev"], 1);
 }
+
+#[tokio::test]
+async fn idle_watch_survives_repeated_neighbor_updates_and_slot_removal() {
+    let hot = Feed::new(rows(0)).unwrap();
+    let idle = Feed::new(rows(90)).unwrap();
+    let third = Feed::new(rows(100)).unwrap();
+    let registry = Windows::new()
+        .with("a", hot.clone())
+        .with("b", idle.clone())
+        .with("c", third.clone());
+    let mut socket = connect(&registry).await;
+    for (id, name) in [(1, "a"), (2, "b"), (3, "c")] {
+        open(&mut socket, id, name, &Value::Null).await;
+        assert_eq!(frame(&mut socket, id).await["cursor"]["rev"], 0);
+    }
+    for rev in 1..=24 {
+        hot.publish(rows(rev)).unwrap();
+        let delta = frame(&mut socket, 1).await;
+        assert_eq!(delta["base"], rev - 1);
+        assert_eq!(delta["cursor"]["rev"], rev);
+    }
+    socket
+        .send(Message::text(r#"{"v":1,"op":"close","id":1}"#))
+        .await
+        .unwrap();
+    open(&mut socket, 4, "absent", &Value::Null).await;
+    assert_eq!(read(&mut socket, 4).await, "!denied");
+    hot.publish(rows(25)).unwrap();
+    idle.publish(rows(91)).unwrap();
+    third.publish(rows(101)).unwrap();
+    let mut tags = Vec::new();
+    for _ in 0..2 {
+        let msg = timeout(Duration::from_secs(2), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let (tag, body) = msg.to_text().unwrap().split_once('\n').unwrap();
+        let delta: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(delta["base"], 0);
+        assert_eq!(
+            delta["changes"][0]["set_many"]["fields"]["s"],
+            match tag {
+                "2" => 91,
+                "3" => 101,
+                _ => panic!("stale window"),
+            }
+        );
+        tags.push(tag.to_owned());
+    }
+    tags.sort();
+    assert_eq!(tags, ["2", "3"]);
+}
