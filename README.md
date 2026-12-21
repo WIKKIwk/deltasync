@@ -20,7 +20,7 @@ The Rust and Dart snippets pin tested Git commits. Git must have read access to 
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "bdd23924f60c8d27f86bcea1b5707da0a93526e5" }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "8ff1be1f32aae32c11c746a1b8b434bb24009f70" }
 axum = "0.8"
 serde_json = "1"
 ```
@@ -52,7 +52,7 @@ Enable `postgres` to use an existing SQLx 0.8 pool. The default build skips SQLx
 
 ```toml
 [dependencies]
-deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "bdd23924f60c8d27f86bcea1b5707da0a93526e5", features = ["postgres"] }
+deltasync = { git = "https://github.com/WIKKIwk/deltasync.git", rev = "8ff1be1f32aae32c11c746a1b8b434bb24009f70", features = ["postgres"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
@@ -163,7 +163,7 @@ order edit also rebuilds the ID index. Each feed can retain one previous
 image and its index until the next snapshot, independently of replay limits.
 Full frames still cost memory and bandwidth proportional to their size.
 Manual `Feed::publish` still accepts a complete ordered list and must
-compare it. See the [projection and snapshot measurements](docs/projection-snapshot.md).
+compare it. See the [projection and snapshot measurements](docs/projection-snapshot.md) and [incremental status and move benchmarks](docs/incremental-snapshot.md).
 
 ### Incremental histories
 
